@@ -547,6 +547,8 @@ class Proxy(unittest.TestCase):
         with open(os.path.join(ROOT, "event_schema.example.json"), encoding="utf-8") as fh:
             cfg = json.load(fh)
         cfg["queue"]["path"] = os.path.join(tmp, "store")
+        # this test judges with the mock stage judges; the example config's phase judges point at live local servers
+        cfg["phases"]["enabled"] = False
         cfg["stages"] = {s: {"enabled": True, "judge": "systemone", "model": "m",
                              "base_url": self.model.url, "chunk_budget_tokens": 6000, "timeout": 30}
                          for s in ("pre_filter", "post_filter")}

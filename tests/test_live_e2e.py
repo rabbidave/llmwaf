@@ -94,6 +94,7 @@ class TestLiveProxy(unittest.TestCase):
         cfg["events"]["sink_url"] = cls.sink.url
         # No model in CI: judgment off, normalization (the thing under test) stays on.
         cfg["stages"] = {"pre_filter": {"enabled": False}, "post_filter": {"enabled": False}}
+        cfg["phases"]["enabled"] = False                 # no model at all: see the module docstring
         fd, cls.cfg_path = tempfile.mkstemp(prefix="safeagents-e2e-", suffix=".json")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(cfg, fh)

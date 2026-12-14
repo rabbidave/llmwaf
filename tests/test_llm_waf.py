@@ -61,6 +61,8 @@ class TestLlmWafLive(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="safeagents-llmwaf-")
         with open(os.path.join(ROOT, "event_schema.example.json"), encoding="utf-8") as fh:
             cls.base_cfg = json.load(fh)
+        # this test judges with the mock stage judges; the example config's phase judges point at live local servers
+        cls.base_cfg["phases"]["enabled"] = False
         cls.base_cfg["stages"] = {s: {"enabled": True, "judge": "systemone", "model": "g", "base_url": cls.jurl,
                                       "chunk_budget_tokens": 6000, "timeout": 10} for s in ("pre_filter", "post_filter")}
         cls.env = dict(os.environ, SAFEAGENTS_API_KEY="test", SAFEAGENTS_BERTH="0", SAFEAGENTS_IDS_RETRIES="0",
