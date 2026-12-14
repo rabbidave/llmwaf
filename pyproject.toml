@@ -46,7 +46,7 @@ package-dir = {"llmwaf" = ".", "llmwaf.bench" = "bench"}
 packages = ["llmwaf", "llmwaf.bench"]
 
 [tool.setuptools.package-data]
-llmwaf = ["event_schema.example.json", "localize.json", "README.md", "CLI.md", "OCSF.md", "SLA.md", "LICENSE", "NOTICE"]
+llmwaf = ["event_schema.example.json", "localize.json", "README.md", "BENCHMARKS.md", "CLI.md", "OCSF.md", "SLA.md", "LICENSE", "NOTICE"]
 
 [tool.pytest.ini_options]
 # This folder is the llmwaf package; pytest's default (prepend) import mode would put its parent on sys.path,

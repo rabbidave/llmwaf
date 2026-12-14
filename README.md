@@ -43,6 +43,8 @@ As a Claude Code hook (`.claude/settings.json`), with an allowed prompt producin
 State (chains, keys, SLA, scores) lives in `--home` / `LLMWAF_HOME`: this folder when run from it,
 else `~/.llmwaf`. Config: `--config`, `LLMWAF_CONFIG`, `<home>/event_schema.json`, or the shipped example.
 
+How well the judges do, in plain terms: [BENCHMARKS.md](BENCHMARKS.md).
+
 ## Runtimes: found, inventoried, bound, re-validated
 
 `llmwaf start` probes every candidate endpoint (`LLMWAF_ENDPOINTS`, `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
