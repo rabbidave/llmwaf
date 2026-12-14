@@ -619,10 +619,10 @@
   },
   "_phases_comment": "payload > regex > normalized > verdict (phase_engine.py): every judge fires on every phase concurrently. observe = eventually consistent IDS (forward, judge after, alert); lockdown = IDP (judge before forwarding, block on any trigger). thresholds come from the BrowseSafe++ conformal run (safeagents/bench/bsp_conformal.py --emit-thresholds) at alpha/cells; only calibrated cells may kill the client process (enforcer.py), uncalibrated cells block and alert. The operator stops kills with POST /api/enforcer {\"enabled\": false} on the admin port.",
   "phases": {
-    "_comment": "The shipped default is one cell, the chain 'lingchain' (judges.lingchain): LingDT-Decision-Fast Q4_K_M on the regex view; when it is unsure (or a honeytoken matches) the Q8_0 quant decides after the client is answered and may amend the event. Both are served on demand (serve.py). 'wafchain' (pplx-decider flash, then 27B) is the alternative chain. stage1/idk below apply to '>' cascades only.",
+    "_comment": "The shipped default is one cell, the chain 'wafchain' (judges.wafchain): pplx-decider-flash IQ2_XS on the regex view; when it is unsure (or a honeytoken matches) pplx-decider-v1.3-27B decides after the client is answered and may amend the event. See BENCHMARKS.md. 'lingchain' (LingDT-Decision-Fast) is available but scored lower. stage1/idk below apply to '>' cascades only.",
     "enabled": true,
     "judges": [
-      "lingchain"
+      "wafchain"
     ],
     "views": [
       "regex"

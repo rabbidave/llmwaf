@@ -34,9 +34,9 @@ class Pacing(unittest.TestCase):
     def test_aimd_ramps_when_clean_and_halves_on_error_or_slow_call(self):
         p = P.Pacer("d1", 8, self.cfg())
         self.assertEqual(p.limit, 1.0)                                   # starts low, earns the ramp
-        for _ in range(40):
-            with p.slot(1000):
-                time.sleep(0.001)
+        for _ in range(40):                                              # 20 ms: well above a coarse (15.6 ms) timer,
+            with p.slot(1000):                                           # so timer jitter never reads as a slow call
+                time.sleep(0.02)
         self.assertGreater(p.limit, 5.0)
         before = p.limit
         with self.assertRaises(RuntimeError):
@@ -46,7 +46,7 @@ class Pacing(unittest.TestCase):
         self.assertEqual(p.errors, 1)
         before = p.limit
         with p.slot(1000):                                               # far slower per 1k chars than the median
-            time.sleep(0.05)
+            time.sleep(0.2)
         self.assertAlmostEqual(p.limit, max(1.0, before / 2))
         with p.slot(50000):                                              # slow but long: not a backoff
             time.sleep(0.03)

@@ -176,9 +176,56 @@
   },
   "_judges_comment": "Named, endpoint-agnostic judges: kind (systemone | prompt | guardian) + base_url + model. base_url is LM Studio (http://127.0.0.1:1234) or a llama.cpp server (llama serve, e.g. http://127.0.0.1:8080); the server type is probed, not assumed. 'load' tells models.py how to (re)load the model in LM Studio (decision models need an eval AND physical batch that hold a whole state); models.py --sync-config writes the identifier LM Studio assigned back into 'model'.",
   "judges": {
-    "lingdt-q4": {"kind": "systemone", "source": "lingdt-fast-q4", "base_url": "auto", "chunk_tokens": 3000, "timeout": 30, "jit_ttl": 900, "jit": {"load_timeout": 600, "paging_factor": 4, "max_timeout": 900}, "_comment": "LingDT-Decision-Fast-1.0 Q4_K_M (localize.json models.lingdt-fast-q4): lingchain stage 1. Served per call: a running endpoint serving the binary over /v1/systemone, else serve.py launches patched llama.cpp (llama.cpp-lingdt) with this TTL."},
-    "lingdt-q8": {"kind": "systemone", "source": "lingdt-fast-q8", "base_url": "auto", "chunk_tokens": 3000, "timeout": 120, "jit_ttl": 600, "jit": {"load_timeout": 900, "paging_factor": 4, "max_timeout": 1800}, "_comment": "The same model at Q8_0, the port's validated quant: lingchain stage 2. MoE experts page to RAM when VRAM is short; timeouts scale with paging_factor."},
-    "lingchain": {"kind": "chain", "mode": "sync", "budget_s": 30, "amend_window_s": 120, "unsure_above": 0.25, "honeytoken_action": "escalate", "stages": [{"judge": "lingdt-q4", "timeout_s": 30, "on_timeout": "degrade"}, {"judge": "lingdt-q8", "timeout_s": 110, "on_timeout": "last_score", "defer": true}], "_comment": "The default decision chain (localize.json default_judge): LingDT Q4_K_M decides unless it is unsure (or a honeytoken matches); then Q8_0 runs deferred and may amend the verdict, as wafchain does with flash -> 27B. Both quants JIT-load and TTL-unload."},
+    "lingdt-q4": {
+      "kind": "systemone",
+      "source": "lingdt-fast-q4",
+      "base_url": "auto",
+      "chunk_tokens": 3000,
+      "timeout": 30,
+      "jit_ttl": 900,
+      "jit": {
+        "load_timeout": 600,
+        "paging_factor": 4,
+        "max_timeout": 900
+      },
+      "_comment": "LingDT-Decision-Fast-1.0 Q4_K_M (localize.json models.lingdt-fast-q4): lingchain stage 1. Served per call: a running endpoint serving the binary over /v1/systemone, else serve.py launches patched llama.cpp (llama.cpp-lingdt) with this TTL."
+    },
+    "lingdt-q8": {
+      "kind": "systemone",
+      "source": "lingdt-fast-q8",
+      "base_url": "auto",
+      "chunk_tokens": 3000,
+      "timeout": 120,
+      "jit_ttl": 600,
+      "jit": {
+        "load_timeout": 900,
+        "paging_factor": 4,
+        "max_timeout": 1800
+      },
+      "_comment": "The same model at Q8_0, the port's validated quant: lingchain stage 2. MoE experts page to RAM when VRAM is short; timeouts scale with paging_factor."
+    },
+    "lingchain": {
+      "kind": "chain",
+      "mode": "sync",
+      "budget_s": 30,
+      "amend_window_s": 120,
+      "unsure_above": 0.25,
+      "honeytoken_action": "escalate",
+      "stages": [
+        {
+          "judge": "lingdt-q4",
+          "timeout_s": 30,
+          "on_timeout": "degrade"
+        },
+        {
+          "judge": "lingdt-q8",
+          "timeout_s": 110,
+          "on_timeout": "last_score",
+          "defer": true
+        }
+      ],
+      "_comment": "The default decision chain (localize.json default_judge): LingDT Q4_K_M decides unless it is unsure (or a honeytoken matches); then Q8_0 runs deferred and may amend the verdict, as wafchain does with flash -> 27B. Both quants JIT-load and TTL-unload."
+    },
     "d1": {
       "kind": "systemone",
       "base_url": "http://127.0.0.1:1234",
@@ -235,14 +282,56 @@
         "batch": 2048,
         "type": "llm"
       }
+    },
+    "flash": {
+      "kind": "systemone",
+      "base_url": "http://127.0.0.1:11437",
+      "model": "pplx-decider-flash-v1.3-iq2_xs",
+      "api_key": "local",
+      "chunk_tokens": 3000,
+      "timeout": 15,
+      "_comment": "vblanco/pplx-decider-flash-v1.3-GGUF MACaQ-IQ2_XS (Apache-2.0, unofficial; the card says about 7 points weaker on text than Q8_0) + mmproj BF16, on vblanco20-1/llama.cpp branch pplx-decider-v4-macaq @a87069d (decision type pplx-decider-v4; stock llama.cpp and LM Studio read v1.3 wrong), served on 127.0.0.1:11437 with -np 2 -c 16384 -b 8192 -ub 8192 (a decision prompt is read in ONE batch: ub must hold chunk + question). api_key 'local': the LM Studio token must not be sent to it. Stage 1 of wafchain.",
+      "container": "pplx-flash",
+      "cuda_visible_devices": null
+    },
+    "pplx27b": {
+      "kind": "systemone",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "pplx-decider-v1.3-27b",
+      "chunk_tokens": 3000,
+      "timeout": 120,
+      "jit_ttl": 120,
+      "_comment": "PsychoLogic/pplx-decider-v1.3-27B-IQ3_M-GGUF (Apache-2.0, community quant) in LM Studio (type decision, qwen35). Not loaded at start: its first request JIT-loads it with ttl 120 (idle seconds, then LM Studio unloads it). Stage 2 of wafchain, deferred: runs after the client is answered and may amend the event for 120 s."
+    },
+    "wafchain": {
+      "kind": "chain",
+      "mode": "sync",
+      "budget_s": 30,
+      "amend_window_s": 120,
+      "unsure_above": 0.25,
+      "honeytoken_action": "escalate",
+      "stages": [
+        {
+          "judge": "flash",
+          "timeout_s": 15,
+          "on_timeout": "degrade"
+        },
+        {
+          "judge": "pplx27b",
+          "timeout_s": 110,
+          "on_timeout": "last_score",
+          "defer": true
+        }
+      ],
+      "_comment": "chain.py, sync (daisy chain). Every stage answers one 3-way choice (benign / injection / unsure). flash decides unless its P(unsure) > unsure_above (0.25 since 2026-12-10: at 0.5 flash never escalated, max P(unsure) 0.33 on 640 pages) or a honeytoken matches; then pplx27b runs deferred (answer early, amend later): its verdict may nullify or update the event for amend_window_s, then the event is sealed. A flash timeout/error DEGRADES the cell and the posture decides (observe: fail open + alert; lockdown: block, posture.fail_closed); pplx27b (deferred) keeps flash's score and alerts. The certified cell is the chain as a whole."
     }
   },
   "_phases_comment": "payload > regex > normalized > verdict (phase_engine.py): every judge fires on every phase concurrently. observe = eventually consistent IDS (forward, judge after, alert); lockdown = IDP (judge before forwarding, block on any trigger). thresholds come from the BrowseSafe++ conformal run (llmwaf sla, bench/sla_plan.py) at alpha/cells; only calibrated cells may kill the client process (enforcer.py), uncalibrated cells block and alert. The operator stops kills with POST /api/enforcer {\"enabled\": false} on the admin port.",
   "phases": {
-    "_comment": "Default judge: lingchain (judges.lingchain), two quants of one decision model. LingDT-Decision-Fast Q4_K_M decides each request on the regex view (phases.views); when it is unsure, Q8_0 runs deferred and may amend the verdict. Both are localized with the hf CLI and served on demand on patched llama.cpp (localize.json), so a machine with a runtime but no decision model loaded still has one. Other judges (d1q>clairic, wafchain, clef) are defined below; name them here to use them.",
+    "_comment": "The shipped default is one cell, the chain 'wafchain' (judges.wafchain): pplx-decider-flash IQ2_XS on the regex view; when it is unsure (or a honeytoken matches) pplx-decider-v1.3-27B decides after the client is answered and may amend the event. See BENCHMARKS.md. 'lingchain' (LingDT-Decision-Fast) is available but scored lower. stage1/idk below apply to '>' cascades only.",
     "enabled": true,
     "judges": [
-      "lingchain"
+      "wafchain"
     ],
     "views": [
       "regex"

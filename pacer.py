@@ -127,7 +127,8 @@ class Pacer:
             idle = cfg["idle_s"]
             ui = user_idle_s() if cfg.get("user_input", True) else None
             try:
-                live = time.time() - os.path.getmtime(beat_path())
+                # >= 0: a file time can round past time.time() (coarse clocks), which would read as live traffic
+                live = max(0.0, time.time() - os.path.getmtime(beat_path()))
             except OSError:
                 live = None
             if ui is not None and ui < idle:

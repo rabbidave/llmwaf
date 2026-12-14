@@ -201,5 +201,5 @@
    ]
   }
  },
- "default_judge": "lingchain"
+ "default_judge": "wafchain"
 }

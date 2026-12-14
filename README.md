@@ -62,15 +62,15 @@ How well the judges do, in plain terms: [BENCHMARKS.md](BENCHMARKS.md).
 
 Local API keys are only ever sent to loopback runtimes.
 
-### Default judge: lingchain
+### Default judges: flash, then the 27B; Clef 2 for tool calls
 
-When no decision model is configured, the shipped config judges with `lingchain`: two quants of
-[LingDT-Decision-Fast-1.0](https://huggingface.co/amekhrishvili/LingDT-Decision-Fast-1.0-GGUF) (a 7.9B MoE decision model,
-~1.3B active, native decision heads over `/v1/systemone`). Q4_K_M decides; when it is unsure, Q8_0 runs deferred and may
-amend the verdict. Both are fetched with the Hugging Face CLI (`hf`, else `uvx hf`) at a pinned revision and served on
-demand, with a TTL, on upstream llama.cpp plus the port's `lingdt.patch`. A patched runtime is built and run only after the
-operator approves its fingerprint (`python serve.py approve lingdt-fast-q4`). The model publisher has not stated a weight
-license; llmwaf references the weights and never redistributes them.
+Inline, the proxy judges with `wafchain`: [pplx-decider-flash v1.3](https://huggingface.co/vblanco/pplx-decider-flash-v1.3-GGUF)
+(IQ2_XS) decides; when it is unsure, pplx-decider-v1.3-27B runs after the client is answered and may amend the verdict.
+Tool calls that reach the safeagents sink are judged by [Clef 2](https://huggingface.co/Cloudflare/clef-2) with upstream's
+block question. Scores on held-out data, and why LingDT-Decision-Fast was evaluated but not adopted, are in
+[BENCHMARKS.md](BENCHMARKS.md). Models are fetched with the Hugging Face CLI (`hf`, else `uvx hf`) at a pinned revision;
+a runtime that is not stock llama.cpp is built and run only after the operator approves its fingerprint
+(`python serve.py approve <model>`).
 
 ## Pipeline: payload > regex > normalized > verdict
 
