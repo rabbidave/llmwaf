@@ -4,7 +4,7 @@
 
 WHY THIS EXISTS (measured on this machine, 2026-11-20):
   * The chat-completions judge path was silently dead: the pinned model could not be loaded, and
-    a granite-guardian chat call returns "Yes\\n<confidence> High </confidence>" -- which does not
+    the judge's chat call returned "Yes\\n<confidence> High </confidence>" -- which does not
     match scanner_client's JSON contract, so every scan returned degraded=True and decision=allow.
     i.e. judging looked healthy while doing nothing (fail-OPEN by accident).
   * /v1/systemone with a DECISION model returns typed probabilities directly:

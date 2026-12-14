@@ -3,10 +3,10 @@
 """observe_queue.py - the durable, eventually consistent judge queue behind observe posture.
 
 The contract observe makes: every forwarded request is judged, LATER. Forwarding first is a deliberate
-trade (agents never wait on the guardian), and it is only honest if "later" actually happens.
+trade (agents never wait on the judge), and it is only honest if "later" actually happens.
 
 The first implementation broke that contract: one judge at a time behind a non-blocking semaphore, so
-any request that arrived while the guardian was busy was counted as `observe_judge_skipped_busy` and
+any request that arrived while the judge was busy was counted as `observe_judge_skipped_busy` and
 NEVER judged. Under exactly the load where injection matters (an agent looping over fetched pages),
 most traffic went uninspected. A process restart lost whatever was in flight, too.
 
@@ -15,7 +15,7 @@ This queue replaces it:
     `cryptography` is present) BEFORE it is acknowledged, and a `done` record is appended after its
     verdict is stored. On start the journal is replayed, so a crash/reboot/GPU reset loses nothing:
     pending jobs are judged when the proxy comes back.
-  * one worker, FIFO: the guardian still shares the GPU with the agents, so judging stays serial; the
+  * one worker, FIFO: the judge still shares the GPU with the agents, so judging stays serial; the
     backlog grows instead of work being dropped. Depth, oldest age and verdict lag are reported.
   * judge outages are retried, not finalized: if the judge is unreachable/degraded the job goes back
     to the head of the queue with exponential backoff (cap 5 min), up to max_attempts; only then is a

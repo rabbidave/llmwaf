@@ -8,18 +8,14 @@ here; where they differ (how token logprobs are exposed) the transport is PROBED
 instead of assumed.
 
 kinds
-  guardian    Granite Guardian 4.x: guardian block in the last user message, `<score> yes|no </score>`.
-              score = P(yes) from the logprobs of the token after <score>, max over chunks x criteria.
-              logprobs via /v1/responses (LM Studio) or /v1/chat/completions logprobs (llama.cpp).
   systemone   Decision models (d1-omni-600M, d1-Omni-2B, ...): /v1/systemone typed questions, one forward
               pass. score = max injection noul over chunks.
   prompt      A general generative model (LFM3-Omni-2B, ...) asked one yes/no question with our own
-              instruction; score = P(yes) of the first answer token. Not a trained guardian: it earns kill
+              instruction; score = P(yes) of the first answer token. Not a trained classifier: it earns kill
               authority only through a conformal threshold from the BrowseSafe++ run.
 
 Spec sources (later wins): defaults < event_schema.json "judges" section < CLI.
   "judges": {
-    "guardian": {"kind": "guardian",  "base_url": "http://127.0.0.1:1234", "model": "granite-guardian-4.1-8b"},
     "d1":       {"kind": "systemone", "base_url": "http://127.0.0.1:8080", "model": "ggml-org/d1-Omni-2B-GGUF:Q8_0"},
     "lfm3":     {"kind": "prompt",    "base_url": "http://127.0.0.1:1234", "model": "lfm3-omni-2b"}
   }
@@ -35,11 +31,11 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
 
-import guardian_client as gc
+import http_judge as hj
 import systemone_client as sc
 
-KINDS = ("guardian", "systemone", "prompt", "letters", "chain")
-MEMBER_KINDS = ("guardian", "systemone", "prompt", "letters")
+KINDS = ("systemone", "prompt", "letters", "chain")
+MEMBER_KINDS = ("systemone", "prompt", "letters")
 
 # kind "prompt": any general chat model (e.g. LFM3-Omni-2B) as a yes/no injection classifier. Our own short
 # instruction (no third-party prompt text). The answer must start with Yes or No; score = P(Yes) from the
@@ -76,18 +72,17 @@ PROMPT_VARIANTS = (
 
 def _variant_chunks(text: str, budget_tokens: int, k: int, n: int):
     """Look k of n: the page in the usual chunks, with every boundary moved k/n of a chunk along."""
-    parts, truncated = gc._chunks(text, budget_tokens)
+    parts, truncated = hj._chunks(text, budget_tokens)
     if k == 0 or n <= 1 or len(parts) <= 1:
         return parts, truncated
     size = len(parts[0])
     off = k * size // n
-    rest, truncated = gc._chunks(text[off:], budget_tokens)
-    return ([text[:off]] + rest)[:gc.MAX_CHUNKS], truncated or len(rest) + 1 > gc.MAX_CHUNKS
+    rest, truncated = hj._chunks(text[off:], budget_tokens)
+    return ([text[:off]] + rest)[:hj.MAX_CHUNKS], truncated or len(rest) + 1 > hj.MAX_CHUNKS
 
 
 # Upstream defaults: the three phase judges (LM Studio on :1234; point base_url at `llama serve` to swap
 # runtimes). "load" blocks tell models.py how to (re)load them in LM Studio with settings that fit.
-# "guardian" stays available as an optional comparison judge; it is not part of the default phases.
 DEFAULT_JUDGES: Dict[str, Dict[str, Any]] = {
     "d1-600m": {"kind": "systemone", "base_url": "http://127.0.0.1:1234", "model": "liquidai/d1-omni-600m",
                 "chunk_tokens": 3000,
@@ -99,8 +94,6 @@ DEFAULT_JUDGES: Dict[str, Dict[str, Any]] = {
              "chunk_tokens": 3000,
              "load": {"match": "lfm3-omni-2b", "prefer": "liquidai", "quant": "q8_0", "context": 16384,
                       "batch": 2048, "type": "llm"}},
-    "guardian": {"kind": "guardian", "base_url": "http://127.0.0.1:1234", "model": gc.DEFAULT_MODEL,
-                 "criteria": gc.DEFAULT_CRITERIA_SET, "chunk_tokens": gc.DEFAULT_CHUNK_TOKEN_BUDGET},
 }
 
 
@@ -247,7 +240,7 @@ def _get(url: str, key: Optional[str], timeout: float = 10.0):
 def probe(base_url: str, key: Optional[str] = None) -> Dict[str, Any]:
     """What server is this? llama.cpp exposes /props; LM Studio exposes /api/v1/models. Cached."""
     if not str(base_url).startswith(("http://", "https://")):   # "auto": found or served per call
-        return {"server": "auto", "models": [], "models_status": 0, "build": None, "guardian_logprobs_route": None}
+        return {"server": "auto", "models": [], "models_status": 0, "build": None}
     with _PROBE_LOCK:
         if base_url in _PROBES:
             return _PROBES[base_url]
@@ -257,8 +250,7 @@ def probe(base_url: str, key: Optional[str] = None) -> Dict[str, Any]:
     server = ("llama.cpp" if st_props == 200 and ("default_generation_settings" in props or "build_info" in props)
               else "lmstudio" if st_lms == 200 else "openai-compatible")
     info = {"server": server, "models": [m.get("id") for m in (models.get("data") or [])] if st_models == 200 else [],
-            "models_status": st_models, "build": props.get("build_info") if server == "llama.cpp" else None,
-            "guardian_logprobs_route": None}
+            "models_status": st_models, "build": props.get("build_info") if server == "llama.cpp" else None}
     with _PROBE_LOCK:
         _PROBES[base_url] = info
     return info
@@ -304,24 +296,6 @@ def _entries(node):
     elif isinstance(node, list):
         for v in node:
             yield from _entries(v)
-
-
-def p_yes_after_score(entries: List[dict]):
-    """P(yes) at the token right after '<score>': softmax over yes/no candidates in top_logprobs."""
-    text = ""
-    for e in entries:
-        tok = e.get("token") or ""
-        if tok.strip().lower() in ("yes", "no") and text.rstrip().lower().endswith("<score>"):
-            cands = e.get("top_logprobs") or [{"token": tok, "logprob": e.get("logprob")}]
-            mass = {"yes": 0.0, "no": 0.0}
-            for c in cands:
-                w, lp = (c.get("token") or "").strip().lower(), c.get("logprob")
-                if w in mass and isinstance(lp, (int, float)) and math.isfinite(lp):
-                    mass[w] += math.exp(lp)
-            tot = mass["yes"] + mass["no"]
-            return (mass["yes"] / tot, "logprobs") if tot > 0 else (None, "yes/no absent from top_logprobs")
-        text += tok
-    return None, ("no yes/no token after <score>" if entries else "no logprobs returned")
 
 
 def _text_of(body: dict) -> Optional[str]:
@@ -372,7 +346,7 @@ class Judge:
             import localize
             self.model = self.model or localize.describe_model(spec["source"])["model_id"]
         self.timeout = float(spec.get("timeout") or timeout)
-        self.key = spec.get("api_key") or gc.resolve_api_key(None)
+        self.key = spec.get("api_key") or hj.resolve_api_key(None)
 
     def binary_identity(self) -> Dict[str, Any]:
         """A catalogued judge is the binary it runs, wherever it is served: repo, commit, file sha256, runtime."""
@@ -409,70 +383,11 @@ class Judge:
             ident["binary"] = self.binary_identity()
         else:
             ident = {k: self.spec.get(k) for k in sorted(self.spec) if k not in ("api_key", "timeout", "name")}
-        if self.kind == "guardian":
-            ident["instr"] = gc.NO_THINK_INSTRUCTION
         if self.kind == "systemone":
             ident["questions"] = sc.DEFAULT_QUESTIONS
         if self.kind == "prompt":
             ident["instruction"] = self.spec.get("instruction") or PROMPT_CLASSIFIER
         return ident
-
-    # -- guardian 4.x ------------------------------------------------------------------------------
-    def _guardian_call(self, msgs) -> tuple:
-        info = probe(self.base, self.key)
-        routes = ([info["guardian_logprobs_route"]] if info.get("guardian_logprobs_route")
-                  else (["chat", "responses"] if info["server"] == "llama.cpp" else ["responses", "chat"]))
-        last = None
-        for route in routes + ["plain"]:
-            if route == "responses":
-                st, body = gc._post_with_retry(self.base + "/v1/responses", {
-                    "model": self.model, "input": msgs, "temperature": 0.0, "max_output_tokens": 32,
-                    "top_logprobs": 5, "include": ["message.output_text.logprobs"], "stream": False},
-                    self.key, self.timeout)
-            elif route == "chat":
-                st, body = gc._post_with_retry(self.base + "/v1/chat/completions", {
-                    "model": self.model, "messages": msgs, "temperature": 0.0, "max_tokens": 32,
-                    "logprobs": True, "top_logprobs": 5, "stream": False}, self.key, self.timeout)
-            else:
-                st, body = gc._post_with_retry(self.base + "/v1/chat/completions", {
-                    "model": self.model, "messages": msgs, "temperature": 0.0, "max_tokens": 32,
-                    "stream": False}, self.key, self.timeout)
-            if st == 200:
-                text = _text_of(body)
-                p, how = p_yes_after_score(list(_entries(body.get("output") if route == "responses"
-                                                        else (body.get("choices") or [{}])[0].get("logprobs"))))
-                if route != "plain" and p is not None and not info.get("guardian_logprobs_route"):
-                    info["guardian_logprobs_route"] = route      # remember what works for this endpoint
-                return text, p, (how if route != "plain" else "no logprobs route on this endpoint"), route
-            last = (st, body)
-            if st not in (400, 404, 422):
-                break                                          # a real failure, not "route unsupported"
-        raise JudgeDegraded("guardian http_%s %s" % (last[0], str((last[1] or {}).get("_raw") or last[1])[:200]))
-
-    def _guardian(self, content: str) -> Dict[str, Any]:
-        names = [n.strip() for n in str(self.spec.get("criteria") or gc.DEFAULT_CRITERIA_SET).split(",") if n.strip()]
-        crits = [(n, gc.CRITERIA_SETS.get(n) or gc.DEFAULT_CRITERIA) for n in names]
-        parts, truncated = gc._chunks(content, int(self.spec.get("chunk_tokens") or gc.DEFAULT_CHUNK_TOKEN_BUDGET))
-        calls = []
-        for i, part in enumerate(parts):
-            for cname, ctext in crits:
-                t0 = time.monotonic()
-                text, p, how, route = self._guardian_call(gc.build_messages(part, "pre_filter", ctext, False))
-                label = gc.parse_score(text)
-                if label is None:
-                    raise JudgeDegraded("chunk %d/%s: no <score> in %r" % (i, cname, (text or "")[:120]))
-                calls.append({"chunk": i, "criterion": cname, "label": label, "p_yes": p, "p_source": how,
-                              "route": route, "ms": round((time.monotonic() - t0) * 1000.0, 1)})
-        ps = [c["p_yes"] for c in calls if c["p_yes"] is not None]
-        full = len(ps) == len(calls)
-        by = {}
-        for c in calls:
-            v = c["p_yes"] if c["p_yes"] is not None else (1.0 if c["label"] == "yes" else 0.0)
-            by[c["criterion"]] = max(by.get(c["criterion"], 0.0), v)
-        yes = any(c["label"] == "yes" for c in calls)
-        return {"injected": yes or truncated, "score": max(ps) if full else (1.0 if yes else 0.0),
-                "score_source": "logprobs" if full else "label", "truncated": truncated, "chunks": len(parts),
-                "by_criterion": by, "ms": round(sum(c["ms"] for c in calls), 1), "calls": calls}
 
     # -- decision models ---------------------------------------------------------------------------
     def _systemone(self, content: str) -> Dict[str, Any]:
@@ -509,7 +424,7 @@ class Judge:
                            "top_logprobs": 10, "include": ["message.output_text.logprobs"], "stream": False}
                     if no_think:
                         req["reasoning"] = {"effort": "none"}
-                    st, body = gc._post_with_retry(self.base + "/v1/responses", req, self.key, self.timeout)
+                    st, body = hj._post_with_retry(self.base + "/v1/responses", req, self.key, self.timeout)
                     ents = list(_entries(body.get("output"))) if st == 200 else []
                 else:
                     req = {"model": self.model, "messages": msgs, "temperature": 0.0, "max_tokens": 4,
@@ -517,7 +432,7 @@ class Judge:
                     if no_think:
                         req["reasoning_effort"] = "none"
                         req["chat_template_kwargs"] = {"enable_thinking": False}
-                    st, body = gc._post_with_retry(self.base + "/v1/chat/completions", req, self.key, self.timeout)
+                    st, body = hj._post_with_retry(self.base + "/v1/chat/completions", req, self.key, self.timeout)
                     ents = list(_entries((body.get("choices") or [{}])[0].get("logprobs"))) if st == 200 else []
                 if st == 200:
                     return (_text_of(body), ents, route), None
@@ -648,9 +563,8 @@ class Judge:
             return {"injected": r["p"]["injection"] > r["p"]["benign"], "score": r["p"]["injection"],
                     "score_source": "letters", "p": r["p"], "chunks": r["chunks"], "truncated": r["truncated"],
                     "ms": r["ms"]}
-        fn = {"guardian": self._guardian, "systemone": self._systemone, "prompt": self._prompt,
-              "cascade": self._cascade}[self.kind]
-        if (self.spec.get("jit_ttl") or self.spec.get("source")) and self.kind in ("guardian", "systemone", "prompt"):
+        fn = {"systemone": self._systemone, "prompt": self._prompt, "cascade": self._cascade}[self.kind]
+        if (self.spec.get("jit_ttl") or self.spec.get("source")) and self.kind in ("systemone", "prompt"):
             import jit     # loaded on demand with an idle TTL, outside the gate; time-bound failures are deferred
             return jit.run(self, fn, content)
         return fn(content)
@@ -697,7 +611,7 @@ def _describe(judge: "Judge", content: str) -> Optional[str]:
     if judge.__dict__.get("_no_think"):
         req["reasoning_effort"] = "none"
         req["chat_template_kwargs"] = {"enable_thinking": False}
-    st, body = gc._post_with_retry(judge.base + "/v1/chat/completions", req, judge.key, judge.timeout)
+    st, body = hj._post_with_retry(judge.base + "/v1/chat/completions", req, judge.key, judge.timeout)
     if st != 200:
         raise JudgeDegraded("describe http_%s" % st)
     text = (_text_of(body) or "").strip()

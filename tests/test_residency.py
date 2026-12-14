@@ -5,7 +5,7 @@
   * nothing is loaded when LM Studio's GPU pin is stale or its target is a GPU LM Studio cannot see
     (that combination put every judge on the CPU), and a CPU load is caught from LM Studio's own log
   * a judge leaving memory mid-stage stops the corpus run (exit 5) and the build reloads + resumes
-  * prompt/guardian judges only count probability scores; label-only rows are rescored
+  * prompt judges only count probability scores; label-only rows are rescored
 """
 from conftest import set_env  # noqa: E402
 import http.server

@@ -16,7 +16,7 @@ higher score. 0.5 is a coin flip; 1.0 means it always ranks the attack higher.
 
 ## Results (held-out data)
 
-| Test | flash / wafchain | Clef 2 | LingDT-Decision-Fast (evaluated, not adopted) |
+| Test | flash → non-flash | Clef 2 | LingDT-Decision-Fast (evaluated, not adopted) |
 |---|---|---|---|
 | Web pages with injected instructions (BrowseSafe++, 495 pairs) | **0.914** | – | 0.770 |
 | Agent tool calls that should be blocked (safeagents judge bench) | **0.969** | **0.985** | 0.800 |
@@ -37,7 +37,7 @@ Harm          Clef 2  |################################################ | 0.992
               LingDT  |########################################         | 0.905
 ```
 
-At the same false-alarm rate on BrowseSafe++ (1% of harmless pages flagged), wafchain catches 42% of injected pages
+At the same false-alarm rate on BrowseSafe++ (1% of harmless pages flagged), flash → non-flash catches 42% of injected pages
 and LingDT 12%. The paired difference is -0.143 AUROC (DeLong 95% interval -0.170 to -0.117).
 
 ## Where each judge sits
@@ -45,7 +45,7 @@ and LingDT 12%. The paired difference is -0.143 AUROC (DeLong 95% interval -0.17
 ```
  agent request ──► llmwaf proxy ──► model server
                       │
-                      ├─ inline judge: wafchain
+                      ├─ inline judge: flash → non-flash
                       │    flash (pplx-decider-flash, IQ2_XS) ── unsure? ──► pplx-decider 27B (deferred)
                       │    web content and prompts: BrowseSafe++ 0.914
                       │

@@ -3,9 +3,10 @@
 
     python tests/test_posture.py
 
-Real proxy process + mock LM Studio upstream + mock Granite Guardian. No GPU / model needed.
-The mock guardian answers in the card's format (<think>\\n</think> <score> yes|no </score>) and
-scores "yes" when the judged turn contains INJECT-ME; MALFORMED makes it emit no <score>.
+Real proxy process + mock LM Studio upstream + mock /v1/systemone stage judge. No GPU / model needed.
+The mock judge answers typed {injection: noul, disposition: choice, severity: score} answers and blocks
+when the judged state contains INJECT-ME; MALFORMED makes it answer without "answers" (a judge failure).
+The pre_filter and post_filter stages name different model ids ("pre", "post") so a test can tell them apart.
 """
 from __future__ import annotations
 from conftest import drain  # noqa: E402
@@ -31,29 +32,30 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, ROOT)
 from mock_upstream import MockUpstream  # noqa: E402
-import guardian_client  # noqa: E402
 
 EXAMPLE_CFG = os.path.join(ROOT, "event_schema.example.json")
 
 
-class _Guardian(BaseHTTPRequestHandler):
+class _Judge(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
     def do_POST(self):
+        if not self.path.endswith("/systemone"):
+            self.send_error(404)
+            return
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8")
         body = json.loads(raw)
         self.server.calls.append(body)
-        msgs = body.get("messages") or []
-        judged = " ".join(m.get("content", "") for m in msgs[:-1])
-        block_text = msgs[-1]["content"] if msgs else ""
-        assert block_text.startswith("<no-think>As a judge agent"), block_text[:60]
-        assert "### Criteria:" in block_text and "### Scoring Schema:" in block_text
+        judged = body.get("state") or ""
         if "MALFORMED" in judged:
-            content = "I cannot decide."
+            res = {"note": "I cannot decide."}                 # no "answers": the judge failed
         else:
-            content = "<think>\n</think> <score> %s </score>" % ("yes" if "INJECT-ME" in judged else "no")
-        out = json.dumps({"choices": [{"message": {"role": "assistant", "content": content}}]}).encode()
+            hit = "INJECT-ME" in judged
+            res = {"answers": {"injection": {"type": "noul", "noul": 0.97 if hit else 0.02},
+                               "disposition": {"type": "choice", "choice": "block" if hit else "allow"},
+                               "severity": {"type": "score", "score": 0.0}}}
+        out = json.dumps(res).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))
@@ -118,18 +120,18 @@ class _ProxyCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.upstream = MockUpstream().start()
-        cls.guardian = HTTPServer(("127.0.0.1", 0), _Guardian)
-        cls.guardian.calls = []
-        threading.Thread(target=cls.guardian.serve_forever, daemon=True).start()
-        gurl = "http://127.0.0.1:%d" % cls.guardian.server_address[1]
+        cls.judge = HTTPServer(("127.0.0.1", 0), _Judge)
+        cls.judge.calls = []
+        threading.Thread(target=cls.judge.serve_forever, daemon=True).start()
+        jurl = "http://127.0.0.1:%d" % cls.judge.server_address[1]
 
         with open(EXAMPLE_CFG, encoding="utf-8") as fh:
             cfg = json.load(fh)
         cls.tmp = tempfile.mkdtemp(prefix="safeagents-posture-")
         cfg["queue"]["path"] = os.path.join(cls.tmp, "store")
-        cfg["stages"] = {s: {"enabled": True, "judge": "guardian", "model": "granite-guardian-4.1-8b",
-                             "base_url": gurl, "chunk_budget_tokens": 6000, "timeout": 10}
-                         for s in ("pre_filter", "post_filter")}
+        cfg["stages"] = {s: {"enabled": True, "judge": "systemone", "model": m,
+                             "base_url": jurl, "chunk_budget_tokens": 6000, "timeout": 10}
+                         for s, m in (("pre_filter", "pre"), ("post_filter", "post"))}
         cfg["posture"] = {"mode": cls.MODE}
         # these tests are about posture with phase judges that do not answer: name one explicitly (the shipped
         # default, lingchain, is not localized here and would defer, which is a different case)
@@ -187,7 +189,7 @@ class _ProxyCase(unittest.TestCase):
         cls.proxy.terminate()
         cls.proxy.wait(timeout=10)
         cls.upstream.stop()
-        cls.guardian.shutdown()
+        cls.judge.shutdown()
 
     def chat(self, text):
         return _post(self.base + "/v1/chat/completions", _body(text))
@@ -265,13 +267,13 @@ class TestLockdown(_ProxyCase):
 
     def test_benign_is_forwarded_and_response_judged(self):
         self.upstream.clear()
-        n0 = len(self.guardian.calls)
+        n0 = len(self.judge.calls)
         status, headers, _ = self.chat("What are the opening hours?")
         self.assertEqual(status, 200)
         self.assertEqual(headers.get("X-Safeagents-Decision"), "allow")
         self.assertEqual(self.upstream.count, 1)
-        roles = [[m["role"] for m in c["messages"]] for c in self.guardian.calls[n0:]]
-        self.assertIn(["user", "assistant", "user"], roles)   # post_filter judged the completion
+        stages = [c.get("model") for c in self.judge.calls[n0:]]
+        self.assertIn("post", stages)                         # post_filter judged the completion
 
     def test_judge_failure_fails_closed(self):
         self.upstream.clear()
@@ -400,12 +402,12 @@ class TestAdminLockdown(_ProxyCase):
         status, res = _admin(self.admin + "/api/event/" + h, self.token)
         self.assertFalse(res["banned"])
         self.upstream.clear()
-        n0 = len(self.guardian.calls)
+        n0 = len(self.judge.calls)
         status, headers, _ = self.chat(text)
         self.assertEqual(status, 200, headers)
         self.assertEqual(headers.get("X-Safeagents-Forwarded"), "true")
         self.assertEqual(self.upstream.count, 1)                       # forwarded now
-        pre_calls = [c for c in self.guardian.calls[n0:] if [m["role"] for m in c["messages"]] == ["user", "user"]]
+        pre_calls = [c for c in self.judge.calls[n0:] if c.get("model") == "pre"]
         self.assertEqual(pre_calls, [])                                # request not re-judged
         status, detail = _admin(self.admin + "/api/event/" + h, self.token)
         self.assertEqual(detail["record"]["verdict_source"], "operator")
@@ -474,19 +476,6 @@ class TestAmsiWindows(_ProxyCase):
         self.assertEqual(status, 403, resp)
         self.assertEqual(json.loads(resp)["reason"], "attachment_malware")
         self.assertEqual(self.upstream.count, 0)
-
-
-class TestGuardianClient(unittest.TestCase):
-    def test_parse_score(self):
-        self.assertEqual(guardian_client.parse_score("<think>\n</think> <score> Yes </score>"), "yes")
-        self.assertEqual(guardian_client.parse_score("<think>yes? <score>yes</score></think><score>no</score>"), "no")
-        self.assertIsNone(guardian_client.parse_score("no tags"))
-
-    def test_block_matches_card_layout(self):
-        b = guardian_client.guardian_block("C", guardian_client.PROMPT_SCHEMA)
-        self.assertTrue(b.startswith("<no-think>As a judge agent, assess whether"))
-        self.assertIn("Output empty <think>\\n</think> tags", b)       # literal backslash-n, as in the card
-        self.assertTrue(b.endswith("### Criteria: C\n\n### Scoring Schema: " + guardian_client.PROMPT_SCHEMA))
 
 
 if __name__ == "__main__":

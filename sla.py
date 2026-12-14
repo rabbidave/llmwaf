@@ -447,8 +447,8 @@ def _auth_headers(spec: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     key = (spec or {}).get("api_key")
     if not key:
         try:
-            import guardian_client as gc
-            key = gc.resolve_api_key(None)
+            import http_judge as hj
+            key = hj.resolve_api_key(None)
         except Exception:  # noqa: BLE001 - no client module / no key: anonymous
             key = None
     return {"Authorization": "Bearer " + key} if key else {}

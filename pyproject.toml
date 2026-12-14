@@ -29,11 +29,9 @@ bench = [
     "requests>=2.31",
     "zvec",
 ]
-# Granite Guardian 3.2 judges render the GGUF chat template
-guardian = ["jinja2>=3.1"]
 # Everything the test suite imports:
 #   uv run --no-project --with ".[test]" --with-requirements requirements-browsesafe.txt python -m pytest
-test = ["llmwaf[attest,bench,guardian]", "pytest>=8"]
+test = ["llmwaf[attest,bench]", "pytest>=8"]
 
 [project.scripts]
 llmwaf = "llmwaf.__main__:main"

@@ -18,7 +18,7 @@ plugin: once llmwaf's sink validates an injection, every later tool call from th
 | `llmwaf.quarantined_session` | critical | a tool call from a quarantined conversation (same first system + user turn), or while every connected client is a quarantined process |
 
 A session is quarantined by `llmwaf.sink` when
-- a call safeagents let run (`suspicious`) is judged an injection by llmwaf's chain, or
+- a call safeagents let run (`suspicious`) is judged by Clef 2 as one it should have blocked, or
 - a blocked exfiltration attempt (`dotenv_guard.*` from
   [safeagents-dotenv-plugin](https://huggingface.co/harness-hub/safeagents-dotenv-plugin)) is confirmed.
 
@@ -28,7 +28,7 @@ connected, never safeagents itself or another account's process (`LLMWAF_SINK_KI
 ## Usage
 
 ```
-uv tool install safeagents --with llmwaf
+uv tool install "safeagents @ git+https://github.com/huggingface/safeagents" --with "llmwaf @ git+https://github.com/rabbidave/llmwaf"
 safeagents start http://127.0.0.1:8080 \
     --plugin hf://harness-hub/safeagents-dotenv-plugin@31a86996772102bb29cf52611aa27963a81094c7 \
     --plugin llmwaf_quarantine.py:checks \

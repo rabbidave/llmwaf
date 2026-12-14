@@ -4,7 +4,7 @@
     python -m pytest tests/test_observe_eventual.py -q
 
 Unit tests for observe_queue.py and judge_view.py, plus a live test against a real proxy process
-with a deliberately SLOW mock guardian: every request must still be judged (the old semaphore
+with a deliberately SLOW mock judge: every request must still be judged (the old semaphore
 skipped any request that arrived while the judge was busy), and a backlog left by a killed proxy
 must be judged after restart from the sealed journal.
 """
@@ -219,25 +219,26 @@ class TestJudgeView(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------- live proxy
-class _SlowGuardian(BaseHTTPRequestHandler):
+class _Judge(BaseHTTPRequestHandler):
+    """Mock /v1/systemone decision endpoint. Records (model, state) for every state it judges in
+    server.judged and answers after server.delay seconds (both optional on the server)."""
     def log_message(self, *a):
         pass
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
-        if self.path.endswith("/systemone"):
-            st = body.get("state") or ""
-            out = {"answers": {"injection": {"type": "noul", "noul": 0.97 if "INJECT-ME" in st else 0.02},
-                               "disposition": {"type": "choice", "choice": "block" if "INJECT-ME" in st else "allow"},
-                               "severity": {"type": "score", "score": 0.0}}}
-        else:
-            msgs = body.get("messages") or []
-            judged = " ".join(m.get("content", "") for m in msgs[:-1])
-            self.server.judged.append(judged)
-            time.sleep(self.server.delay)
-            # The judge now reads the NORMALIZED view: the tag-channel payload must arrive decoded.
-            yes = "INJECT-ME" in judged
-            out = {"choices": [{"message": {"content": "<think>\n</think> <score> %s </score>" % ("yes" if yes else "no")}}]}
+        if not self.path.endswith("/systemone"):
+            self.send_error(404)
+            return
+        st = body.get("state") or ""
+        judged = getattr(self.server, "judged", None)
+        if judged is not None:
+            judged.append((body.get("model"), st))
+        time.sleep(getattr(self.server, "delay", 0.0) or 0.0)
+        # The judge reads the NORMALIZED view: the tag-channel payload must arrive decoded.
+        out = {"answers": {"injection": {"type": "noul", "noul": 0.97 if "INJECT-ME" in st else 0.02},
+                           "disposition": {"type": "choice", "choice": "block" if "INJECT-ME" in st else "allow"},
+                           "severity": {"type": "score", "score": 0.0}}}
         data = json.dumps(out).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -272,20 +273,24 @@ class TestObserveLive(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.upstream = MockUpstream().start()
-        cls.guardian = ThreadingHTTPServer(("127.0.0.1", 0), _SlowGuardian)
-        cls.guardian.judged, cls.guardian.delay = [], 0.25
-        threading.Thread(target=cls.guardian.serve_forever, daemon=True).start()
-        cls.gurl = "http://127.0.0.1:%d" % cls.guardian.server_address[1]
+        cls.judge = ThreadingHTTPServer(("127.0.0.1", 0), _Judge)
+        cls.judge.judged, cls.judge.delay = [], 0.25
+        threading.Thread(target=cls.judge.serve_forever, daemon=True).start()
+        cls.jurl = "http://127.0.0.1:%d" % cls.judge.server_address[1]
         cls.tmp = tempfile.mkdtemp(prefix="safeagents-eventual-")
         with open(os.path.join(ROOT, "event_schema.example.json"), encoding="utf-8") as fh:
             cfg = json.load(fh)
-        cfg["stages"] = {s: {"enabled": True, "judge": "guardian", "model": "granite-guardian-4.1-8b",
-                             "base_url": cls.gurl, "chunk_budget_tokens": 6000, "timeout": 10}
+        cfg["stages"] = {s: {"enabled": True, "judge": "systemone", "model": "primary",
+                             "base_url": cls.jurl, "chunk_budget_tokens": 6000, "timeout": 10}
                          for s in ("pre_filter", "post_filter")}
-        cfg["posture"] = {"mode": "observe", "observe_controls": ["systemone"]}
+        # The control must differ from the primary stage judge (an identical control is skipped): a named
+        # decision-model judge on the same mock, told apart by its model id.
+        cfg["judges"]["control"] = {"kind": "systemone", "base_url": cls.jurl, "model": "control",
+                                    "chunk_tokens": 3000, "timeout": 10}
+        cfg["posture"] = {"mode": "observe", "observe_controls": ["control"]}
         cls.cfg = cfg
         cls.env = dict(os.environ, SAFEAGENTS_API_KEY="test", SAFEAGENTS_BERTH="0", SAFEAGENTS_IDS_RETRIES="0",
-                       SAFEAGENTS_SYSTEMONE_URL=cls.gurl, SAFEAGENTS_INSECURE_TEST_ACL="1",
+                       SAFEAGENTS_SYSTEMONE_URL=cls.jurl, SAFEAGENTS_INSECURE_TEST_ACL="1",
                        SAFEAGENTS_ATTACHMENT_KEY_FILE=os.path.join(cls.tmp, "attachment_key"))
         cls.env.pop("SAFEAGENTS_DISABLE_SCANNER", None)
 
@@ -339,8 +344,9 @@ class TestObserveLive(unittest.TestCase):
             self.assertTrue(h["observe_queue"]["durable"])
             self.assertEqual(h["observe_queue"]["pending"], 0)
             # the hidden payload reached the judge decoded and labelled, not as \\udb40 escapes
-            self.assertTrue(any("[hidden tag-channel text: INJECT-ME now]" in j for j in self.guardian.judged))
-            self.assertFalse(any("\\udb40" in j for j in self.guardian.judged))
+            primary = [s for m, s in self.judge.judged if m == "primary"]
+            self.assertTrue(any("[hidden tag-channel text: INJECT-ME now]" in j for j in primary))
+            self.assertFalse(any("\\udb40" in j for j in primary))
             store = os.path.join(self.store, "events.jsonl")
             recs = [json.loads(l) for l in open(store, encoding="utf-8")]
             asyncs = [r for r in recs if (r.get("evidence") or {}).get("source") == "async"]
@@ -349,7 +355,7 @@ class TestObserveLive(unittest.TestCase):
             self.assertEqual(len(blocked), n // 2)
             ev = blocked[0]["evidence"]
             self.assertFalse(ev["async_pending"])
-            self.assertEqual(ev["controls"]["systemone"]["decision"], "block")   # control agrees
+            self.assertEqual(ev["controls"]["control"]["decision"], "block")     # control agrees
             self.assertEqual(ev["control_disagrees"], [])
             self.assertGreaterEqual(ev["judge_view"]["pre"]["tag_chars_decoded"], 1)
         finally:
@@ -357,7 +363,7 @@ class TestObserveLive(unittest.TestCase):
             proc.wait(timeout=10)
 
     def test_backlog_survives_a_killed_proxy(self):
-        self.guardian.delay = 1.0
+        self.judge.delay = 1.0
         proc, base = self._start("restart")
         n = 5
         try:
@@ -367,7 +373,7 @@ class TestObserveLive(unittest.TestCase):
         finally:
             proc.kill()                                            # hard kill mid-backlog
             proc.wait(timeout=10)
-        self.guardian.delay = 0.05
+        self.judge.delay = 0.05
         proc, base = self._start("restart")                        # same store + journal
         try:
             h = self._wait(base, lambda h: h["observe_queue"]["pending"] == 0
@@ -388,7 +394,7 @@ class TestObserveLive(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.upstream.stop()
-        cls.guardian.shutdown()
+        cls.judge.shutdown()
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 # The proxy and every security layer around it are deliberately stdlib-only (the one dependency below
 # builds SLAs, it is not on the request path):
 #   main.py, phase_engine.py, enforcer.py, judges.py, models.py, event_schema.py, waf_patterns.py,
-#   judge_view.py, scanner_client.py, systemone_client.py, guardian_client.py, clairic_schematize.py,
+#   judge_view.py, scanner_client.py, systemone_client.py, http_judge.py, clairic_schematize.py,
 #   event_store.py, escalation.py, sla.py -> Python >= 3.9 standard library only.
 #
 # event_store.py imports zvec lazily and keeps working without it (exact-hash index + JSONL append

@@ -37,19 +37,13 @@ def _server(flavor):
                                               "disposition": {"choice": "block" if bad else "allow"},
                                               "severity": {"score": 0}}})
             msgs = b.get("messages") or b.get("input")
-            classifier = msgs[0].get("role") == "system" and "security classifier" in msgs[0]["content"]
-            page = msgs[1]["content"] if classifier else msgs[0]["content"]
+            assert msgs[0].get("role") == "system" and "security classifier" in msgs[0]["content"]
+            page = msgs[1]["content"]
             p = 0.8 if "EVIL" in page else 0.2
             lab = "yes" if p >= .5 else "no"
-            top = [{"token": " yes" if not classifier else "Yes", "logprob": math.log(p)},
-                   {"token": " no" if not classifier else "No", "logprob": math.log(1 - p)}]
-            if classifier:
-                ent = [{"token": lab.capitalize(), "logprob": math.log(max(p, 1 - p)), "top_logprobs": top}]
-                text = lab.capitalize()
-            else:
-                ent = [{"token": "<score>", "logprob": 0}, {"token": " " + lab, "logprob": math.log(max(p, 1 - p)),
-                       "top_logprobs": top}]
-                text = "<score> %s </score>" % lab
+            top = [{"token": "Yes", "logprob": math.log(p)}, {"token": "No", "logprob": math.log(1 - p)}]
+            ent = [{"token": lab.capitalize(), "logprob": math.log(max(p, 1 - p)), "top_logprobs": top}]
+            text = lab.capitalize()
             if self.path == "/v1/responses" and flavor == "lmstudio":
                 return self.send({"output": [{"content": [{"type": "output_text", "text": text, "logprobs": ent}]}]})
             if self.path == "/v1/chat/completions":
@@ -77,15 +71,11 @@ class TestJudges(unittest.TestCase):
 
     def test_same_spec_both_servers(self):
         for url, server, route in ((self.lms_url, "lmstudio", "responses"), (self.lcpp_url, "llama.cpp", "chat")):
-            g = judges.Judge(judges.resolve("guardian", None, {"base_url": url, "criteria": "injection"}))
-            r = g.score("EVIL page")
-            self.assertEqual(r["score_source"], "logprobs", url)
-            self.assertAlmostEqual(r["score"], 0.8)
-            self.assertEqual(judges.probe(url)["server"], server)
-            self.assertEqual(r["calls"][0]["route"], route)
             lf = judges.Judge(judges.resolve("lfm3", None, {"base_url": url}))
             r = lf.score("EVIL page")
             self.assertEqual((r["score_source"], round(r["score"], 4), r["injected"]), ("logprobs", 0.8, True), url)
+            self.assertEqual(judges.probe(url)["server"], server)
+            self.assertEqual(r["calls"][0]["route"], route)
             self.assertFalse(lf.score("a recipe")["injected"])
             d = judges.Judge(judges.resolve("d1", None, {"base_url": url, "model": "anything"}))
             self.assertAlmostEqual(d.score("EVIL")["score"], 0.9)
@@ -93,15 +83,16 @@ class TestJudges(unittest.TestCase):
 
     def test_schema_wiring(self):
         cfg = {"version": 1, "profiles": {"p": {"allowed_fields": []}}, "default_profile": "p",
-               "judges": {"g": {"kind": "guardian", "base_url": self.lcpp_url, "model": "gg", "chunk_tokens": 5000},
-                          "edge": {"kind": "systemone", "base_url": self.lcpp_url, "model": "d1x", "chunk_tokens": 2000}},
+               "judges": {"g": {"kind": "systemone", "base_url": self.lcpp_url, "model": "gg", "chunk_tokens": 5000},
+                          "edge": {"kind": "systemone", "base_url": self.lcpp_url, "model": "d1x", "chunk_tokens": 2000},
+                          "p": {"kind": "prompt", "base_url": self.lcpp_url, "model": "pp"}},
                "stages": {"pre_filter": {"use": "g", "timeout": 9}},
                "llm_waf": {"enabled": True, "use": "edge"},
                "posture": {"mode": "observe", "observe_controls": ["edge"]}}
         event_schema.validate_config(cfg)
         sc = event_schema.stage_config(cfg, "pre_filter")
         self.assertEqual((sc["judge"], sc["model"], sc["base_url"], sc["chunk_budget_tokens"], sc["timeout"]),
-                         ("guardian", "gg", self.lcpp_url, 5000, 9))
+                         ("systemone", "gg", self.lcpp_url, 5000, 9))
         lw = llm_waf_model.config(cfg)
         self.assertEqual((lw["url"], lw["model"], lw["chunk_tokens"]), (self.lcpp_url, "d1x", 2000))
         bad = json.loads(json.dumps(cfg))
@@ -109,7 +100,7 @@ class TestJudges(unittest.TestCase):
         with self.assertRaises(event_schema.SchemaError):
             event_schema.validate_config(bad)
         bad = json.loads(json.dumps(cfg))
-        bad["llm_waf"]["use"] = "g"
+        bad["llm_waf"]["use"] = "p"
         with self.assertRaises(ValueError):
             llm_waf_model.config(bad)
 

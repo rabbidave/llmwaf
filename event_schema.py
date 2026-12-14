@@ -105,8 +105,8 @@ def validate_config(cfg: dict) -> dict:
     if not isinstance(judges_sec, dict):
         raise SchemaError("judges must be an object of {name: {kind, base_url, model, ...}}")
     for jname, j in judges_sec.items():
-        if not isinstance(j, dict) or j.get("kind") not in ("guardian", "systemone", "prompt", "letters", "chain"):
-            raise SchemaError(f"judges.{jname}.kind must be guardian|systemone|prompt|letters|chain")
+        if not isinstance(j, dict) or j.get("kind") not in ("systemone", "prompt", "letters", "chain"):
+            raise SchemaError(f"judges.{jname}.kind must be systemone|prompt|letters|chain")
         if j["kind"] == "chain":
             # N endpoints as one judge (chain.py): stages name other judges, which answer the 3-way question
             sts = j.get("stages")
@@ -162,7 +162,7 @@ def validate_config(cfg: dict) -> dict:
             raise SchemaError(f"{where}.use={ref!r} is not defined in 'judges'")
         if ref is not None and where.startswith("stages") and judges_sec[ref]["kind"] == "prompt":
             raise SchemaError(f"{where}: {judges_sec[ref]['kind']} judges are benchmark/control-only for now "
-                              f"(no stage transport); use a guardian or systemone judge for stages")
+                              f"(no stage transport); use a systemone judge for stages")
     for stage, sc in (cfg.get("stages") or {}).items():
         judge = (sc or {}).get("judge")
         if judge is not None and judge not in JUDGES:
@@ -180,9 +180,9 @@ def validate_config(cfg: dict) -> dict:
         if pst.get("mode", "observe") not in POSTURE_MODES:
             raise SchemaError(f"posture.mode must be one of {sorted(POSTURE_MODES)}, got {pst.get('mode')!r}")
         named = set((cfg.get("judges") or {}).keys())
-        badc = [c for c in (pst.get("observe_controls") or []) if c not in ("systemone", "guardian") and c not in named]
+        badc = [c for c in (pst.get("observe_controls") or []) if c != "systemone" and c not in named]
         if badc:
-            raise SchemaError(f"posture.observe_controls entries must be 'systemone', 'guardian' or a judge "
+            raise SchemaError(f"posture.observe_controls entries must be 'systemone' or a judge "
                               f"defined in 'judges'; got {badc!r}")
         bad = [d for d in (pst.get("lockdown_block_on") or []) if d not in ("block", "flag")]
         if bad:
@@ -200,9 +200,9 @@ def validate_config(cfg: dict) -> dict:
 
 # --------------------------------------------------------------------------- posture
 # observe  = forward first, judge after (out-of-band); verdicts are recorded, never enforced.
-# lockdown = judge first (WAF + guardian pre_filter, inline) and forward only what passes; the
+# lockdown = judge first (WAF + pre_filter stage judge, inline) and forward only what passes; the
 #            response is judged inline too. A judge that fails is a block in lockdown (fail closed).
-JUDGES = frozenset({"chat", "systemone", "guardian"})
+JUDGES = frozenset({"chat", "systemone"})
 POSTURE_MODES = frozenset({"observe", "lockdown"})
 POSTURE_DEFAULTS = {
     "mode": "observe",

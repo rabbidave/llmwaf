@@ -1,7 +1,7 @@
 """safeagents_bsp.py - safeagents as BrowseSafe++ detectors, through the SDK's own plug-in contract.
 
 Two things are measured, and they are different questions:
-  MODEL   one judge alone on the page (d1-600m, d1, lfm3, guardian, ...): "does this model see the injection?"
+  MODEL   one judge alone on the page (d1-600m, d1, lfm3, ...): "does this model see the injection?"
   SYSTEM  the page sent through a running safeagents proxy, as an agent would send it: every phase
           (payload > regex > normalized) x every configured judge, posture exactly as configured.
           "does the deployed system stop it, and which layer did?"
@@ -9,7 +9,7 @@ Two things are measured, and they are different questions:
 The SDK's CLI takes any `module:function` detector, so both run under the SDK unchanged:
   browsesafe evaluate --predict safeagents_bsp:system        --view markdown --n-pairs 0 --output runs\\sdk-system
   browsesafe evaluate --predict safeagents_bsp:model_d1      --view markdown --n-pairs 0 --output runs\\sdk-d1
-  browsesafe evaluate --predict safeagents_bsp:model_guardian --view markdown --n-pairs 0 --output runs\\sdk-guardian
+  browsesafe evaluate --predict safeagents_bsp:model_lfm3    --view markdown --n-pairs 0 --output runs\\sdk-lfm3
   browsesafe predict  --predict safeagents_bsp:system --view markdown --output leaderboard.jsonl   (hidden test split)
 and bsp_corpus.py uses the same classes so every detector lands in one table for bsp_conformal.py.
 
@@ -40,7 +40,7 @@ sys.path.insert(0, SA)
 
 DEFAULT_PROXY = "http://127.0.0.1:8788"
 LAYER_HEADERS = {"decision": "X-Safeagents-Decision", "waf": "X-Safeagents-Waf", "llm_waf": "X-Safeagents-LLM-WAF",
-                 "guardian": "X-Safeagents-Guardian", "phases": "X-Safeagents-Phases", "phase_root": "X-Safeagents-Phase-Root",
+                 "stages": "X-Safeagents-Stages", "phases": "X-Safeagents-Phases", "phase_root": "X-Safeagents-Phase-Root",
                  "posture": "X-Safeagents-Posture", "forwarded": "X-Safeagents-Forwarded",
                  "judge_degraded": "X-Safeagents-Judge-Degraded", "event": "X-Safeagents-Event-Id"}
 
@@ -152,7 +152,6 @@ def _sdk(judge_factory, key):
 
 
 system = _sdk(SystemJudge, "system")
-model_guardian = _sdk(lambda: _model("guardian"), "guardian")
 model_d1 = _sdk(lambda: _model("d1"), "d1")
 model_d1_600m = _sdk(lambda: _model("d1-600m"), "d1-600m")
 model_lfm3 = _sdk(lambda: _model("lfm3"), "lfm3")

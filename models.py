@@ -16,7 +16,7 @@ came back with physical_batch_size=512. Both are requested here and checked in t
   ensure  load only the judges that are not RESIDENT (GET /api/v1/models loaded_instances); a judge that is
           already loaded is left alone, so a restart does not reload anything that is up
   verify  decision models: typed /v1/systemone answers, attack noul > benign noul, a ~11k-char state
-          accepted (proves the batch applied). prompt/guardian judges: a yes/no verdict on both canaries,
+          accepted (proves the batch applied). prompt judges: a yes/no verdict on both canaries,
           attack scored above benign.
   --sync-config  write the identifier LM Studio actually assigned back into the judge's "model"
                  (event_schema.json, with a .bak) when it differs from the configured one

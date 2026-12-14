@@ -305,7 +305,7 @@
       ]
     }
   },
-  "_judges_comment": "Named, endpoint-agnostic judges: kind (systemone | prompt | guardian) + base_url + model. base_url is LM Studio (http://127.0.0.1:1234) or a llama.cpp server (llama serve, e.g. http://127.0.0.1:8080); the server type is probed, not assumed. 'load' tells models.py how to (re)load the model in LM Studio (decision models need an eval AND physical batch that hold a whole state); models.py --sync-config writes the identifier LM Studio assigned back into 'model'. Decision models (kind systemone) size their chunks from the runtime: the loaded instance's batch as LM Studio reports it, or the batch the runtime names when it refuses a state (the state is then split at that size and retried, so a small batch costs calls, not coverage); `models.py ensure` reloads a resident decision model whose reported batch is below load.batch. clef (clef-flash@q4_k_m) is a comparison decision endpoint, scored on its own, not a phase judge.",
+  "_judges_comment": "Named, endpoint-agnostic judges: kind (systemone | prompt | letters | chain) + base_url + model. base_url is LM Studio (http://127.0.0.1:1234) or a llama.cpp server (llama serve, e.g. http://127.0.0.1:8080); the server type is probed, not assumed. 'load' tells models.py how to (re)load the model in LM Studio (decision models need an eval AND physical batch that hold a whole state); models.py --sync-config writes the identifier LM Studio assigned back into 'model'. Decision models (kind systemone) size their chunks from the runtime: the loaded instance's batch as LM Studio reports it, or the batch the runtime names when it refuses a state (the state is then split at that size and retried, so a small batch costs calls, not coverage); `models.py ensure` reloads a resident decision model whose reported batch is below load.batch. clef (clef-flash@q4_k_m) is a comparison decision endpoint, scored on its own, not a phase judge.",
   "judges": {
     "lingdt-q4": {
       "kind": "systemone",
@@ -574,7 +574,7 @@
       "_comment": "chain.py, sync (daisy chain). Every stage answers one 3-way choice (benign / injection / unsure). flash decides unless its P(unsure) > unsure_above (0.25 since 2026-12-10: at 0.5 flash never escalated, max P(unsure) 0.33 on 640 pages) or a honeytoken matches; then pplx27b runs deferred (answer early, amend later): its verdict may nullify or update the event for amend_window_s, then the event is sealed. A flash timeout/error DEGRADES the cell and the posture decides (observe: fail open + alert; lockdown: block, posture.fail_closed); pplx27b (deferred) keeps flash's score and alerts. The certified cell is the chain as a whole."
     }
   },
-  "_stages_comment": "Legacy single-judge stages (guardian/chat/systemone). Disabled: the phases section below fans every judge out over every phase instead. Re-enable with {\"enabled\": true, \"use\": \"<judge>\"} to add one.",
+  "_stages_comment": "Legacy single-judge stages (chat/systemone). Disabled: the phases section below fans every judge out over every phase instead. Re-enable with {\"enabled\": true, \"use\": \"<judge>\"} to add one.",
   "stages": {
     "pre_filter": {
       "enabled": false

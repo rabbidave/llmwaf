@@ -5,19 +5,19 @@
 waf_patterns.py (inner-sourced from llm-waf) is the stdlib regex/unicode layer: microseconds, no model.
 This is its model layer: a /v1/systemone decision model (default LiquidAI d1-Omni-2B in LM Studio)
 answers typed questions about the request in ONE forward pass -- tens of milliseconds, no generated
-tokens -- so, unlike the guardian, it is cheap enough to run on every request in BOTH postures.
+tokens -- so, unlike a generative stage judge, it is cheap enough to run on every request in BOTH postures.
 
 What it sees: judge_view.judge_text(raw) -- the normalized text (message text by role, tag-channel
 decoded, invisibles stripped, encoded payloads decoded), split into chunks that fit one eval batch.
 What it returns: {decision allow|flag|block, noul, choice, severity, ms, model, degraded?, errors?}.
 The decision uses THIS layer's thresholds (config), not systemone_client's env defaults, so the
-guardian control and the WAF layer can be tuned independently.
+stage judge and the WAF layer can be tuned independently.
 
 Enforcement (config "llm_waf".enforce):
   never     record only (headers, store evidence, dashboard) in both postures       <- default
   lockdown  block=block in lockdown; record only in observe
   always    block=block in both postures (only with a measured benign FPR you accept)
-A degraded call never blocks unless "fail": "closed" (the guardian already fails closed in lockdown).
+A degraded call never blocks unless "fail": "closed" (the stage judge already fails closed in lockdown).
 """
 from __future__ import annotations
 

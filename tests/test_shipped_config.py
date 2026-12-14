@@ -75,7 +75,7 @@ class TestShippedConfig(unittest.TestCase):
         raw = json.dumps(self.cfg["judges"]).lower()
         # clef is back (2026-12-07) as a comparison decision endpoint, scored on its own; never a phase judge
         self.assertNotIn("clef", self.cfg["phases"]["judges"])
-        for gone in ("guardian3", "granite-guardian-3.2"):
+        for gone in ("guardian", "granite"):    # Granite Guardian (3.2 and 4.1) was removed from the code base
             self.assertNotIn(gone, raw)
 
 

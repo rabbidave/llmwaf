@@ -7,7 +7,7 @@ turns the resulting table into conformal thresholds, SLAs and per-segment entitl
 Resumable and shardable. Scores land in one SQLite table (runs/bsp-corpus/scores.sqlite):
   key = (pair_id, arm, view, judge, input_mode, judge_ident)   judge_ident = hash of model/endpoint/prompt
 Rerunning skips every key already scored; rows that ERRORED are retried (an error is never a label).
-Probability judges (prompt, guardian) must return logprobs: a label-only verdict (1.0/0.0, e.g. a route without
+Probability judges (prompt) must return logprobs: a label-only verdict (1.0/0.0, e.g. a route without
 logprobs) cannot sit in a conformal score distribution, so it is stored as an error and retried, and older
 label-only rows of those judges are rescored (--allow-label-scores turns this off).
 
@@ -416,8 +416,8 @@ class CliJudge:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--judges", default="waf,d1-600m,d1,lfm3",
-                    help="comma list; a cascade 'decision>lm' (e.g. d1q>clairic) scores the decision model on every "
+    ap.add_argument("--judges", default=None,
+                    help="comma list (default: the config's phases.judges); a cascade 'decision>lm' (e.g. d1q>clairic) scores the decision model on every "
                          "page and the LM only where the decision score >= --stage1")
     ap.add_argument("--stage1", type=float, default=None,
                     help="cascades: the decision score at which the LM is asked (default phases.stage1, else 0.5)")
@@ -445,7 +445,7 @@ def main() -> int:
     ap.add_argument("--source", default="")
     ap.add_argument("--online", dest="offline", action="store_false", default=True)
     ap.add_argument("--shard", default="", help="i/n")
-    ap.add_argument("--concurrency", action="append", default=[], help="judge=N (default guardian=1, others 2)")
+    ap.add_argument("--concurrency", action="append", default=[], help="judge=N (default 2)")
     ap.add_argument("--batch-pairs", type=int, default=64)
     ap.add_argument("--retry-passes", type=int, default=None,
                     help="re-queue calls that errored (timeouts) up to this many times at the end of each view, one at "
@@ -458,7 +458,7 @@ def main() -> int:
     ap.add_argument("--no-require-resident", dest="require_resident", action="store_false", default=True,
                     help="do not stop (exit 5) when an LM Studio judge is not loaded")
     ap.add_argument("--allow-label-scores", action="store_true",
-                    help="keep label-only (no logprobs) verdicts from prompt/guardian judges as scores")
+                    help="keep label-only (no logprobs) verdicts from prompt judges as scores")
     ap.add_argument("--no-pacer", dest="pacer", action="store_false", default=True,
                     help="do not yield the GPU to user input and live requests (pacer.py; sla.pacer in the schema)")
     ap.add_argument("--no-ocsf", dest="ocsf", action="store_false", default=True,
@@ -496,6 +496,10 @@ def main() -> int:
             g.n, g.dir), flush=True)
     except Exception as exc:  # noqa: BLE001
         print("[gate] not configured (%s): defaults apply" % exc, flush=True)
+    if not args.judges:
+        args.judges = ",".join((schema_cfg.get("phases") or {}).get("judges") or [])
+        if not args.judges:
+            raise SystemExit("--judges is required: the config names no phases.judges")
     names = [n.strip() for n in args.judges.split(",") if n.strip()]
     t1 = args.stage1 if args.stage1 is not None else J.stage1(schema_cfg)
     gated = J.gates(names, schema_cfg, t1)      # later stage -> (judge it waits on, lo, hi)
@@ -519,7 +523,7 @@ def main() -> int:
         n, _, cmd = spec.partition("=")
         built[n] = CliJudge(n, cmd, timeout=args.timeout)
     conc_default = {"system": 1, "predict": 2, "cli": 2}
-    conc = {"guardian": 1, "prompt": 2, "systemone": 2}
+    conc = {"prompt": 2, "systemone": 2}
     sla_conf = schema_cfg.get("sla") or {}
     conc.update({k: int(v) for k, v in (sla_conf.get("concurrency") or {}).items() if isinstance(v, int)})
     if args.retry_passes is None:
@@ -555,7 +559,7 @@ def main() -> int:
     failed_lock = threading.Lock()
     # judges whose score must be a probability; a label-only verdict is an error for calibration purposes
     need_lp = set() if args.allow_label_scores else {
-        n for n, j in built.items() if getattr(j, "kind", "") in ("prompt", "guardian")}
+        n for n, j in built.items() if getattr(j, "kind", "") == "prompt"}
     # LM Studio judges that must stay resident (model id per base URL)
     resident_req = {}
     if args.require_resident:

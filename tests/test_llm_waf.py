@@ -24,7 +24,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, ROOT)
 import llm_waf_model  # noqa: E402
 from mock_upstream import MockUpstream  # noqa: E402
-from test_observe_eventual import _SlowGuardian, _free_port, TAG  # noqa: E402
+from test_observe_eventual import _Judge, _free_port, TAG  # noqa: E402
 
 
 def _post(base, text):
@@ -54,14 +54,14 @@ class TestLlmWafLive(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.upstream = MockUpstream().start()
-        cls.judge = ThreadingHTTPServer(("127.0.0.1", 0), _SlowGuardian)
+        cls.judge = ThreadingHTTPServer(("127.0.0.1", 0), _Judge)
         cls.judge.judged, cls.judge.delay = [], 0.0
         threading.Thread(target=cls.judge.serve_forever, daemon=True).start()
         cls.jurl = "http://127.0.0.1:%d" % cls.judge.server_address[1]
         cls.tmp = tempfile.mkdtemp(prefix="safeagents-llmwaf-")
         with open(os.path.join(ROOT, "event_schema.example.json"), encoding="utf-8") as fh:
             cls.base_cfg = json.load(fh)
-        cls.base_cfg["stages"] = {s: {"enabled": True, "judge": "guardian", "model": "g", "base_url": cls.jurl,
+        cls.base_cfg["stages"] = {s: {"enabled": True, "judge": "systemone", "model": "g", "base_url": cls.jurl,
                                       "chunk_budget_tokens": 6000, "timeout": 10} for s in ("pre_filter", "post_filter")}
         cls.env = dict(os.environ, SAFEAGENTS_API_KEY="test", SAFEAGENTS_BERTH="0", SAFEAGENTS_IDS_RETRIES="0",
                        SAFEAGENTS_SYSTEMONE_URL=cls.jurl, SAFEAGENTS_INSECURE_TEST_ACL="1",

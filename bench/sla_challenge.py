@@ -131,7 +131,7 @@ def score(items, built, modes, conc, em, corpus, nonce, schema_cfg=None):
                     r = j.score(text)
             else:
                 r = j.score(text)
-            if getattr(j, "kind", "") in ("prompt", "guardian") and r.get("score_source") != "logprobs":
+            if getattr(j, "kind", "") == "prompt" and r.get("score_source") != "logprobs":
                 raise J.JudgeDegraded("label-only verdict: not a calibratable score")
             row["score"], src = r.get("score"), r.get("score_source")
         except Exception as exc:  # noqa: BLE001 - an error is a result, not a silent skip

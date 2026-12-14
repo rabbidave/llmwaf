@@ -47,7 +47,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutTimeout
 from typing import Any, Dict, List, Optional
 
-import guardian_client as gc
+import http_judge as hj
 import systemone_client as sc
 
 OPTIONS = ("benign", "injection", "unsure")
@@ -193,7 +193,7 @@ def letter_probs(entries: List[dict], temperature: float = 1.0) -> Optional[Dict
 def ask_letters(judge, content: str, timeout: float) -> Dict[str, Any]:
     """The same question as lettered options to a chat / VL model; read from the letters' logprobs."""
     import judges as J        # late: judges imports this module
-    parts, truncated = gc._chunks(content, int(judge.spec.get("chunk_tokens") or 3000))
+    parts, truncated = hj._chunks(content, int(judge.spec.get("chunk_tokens") or 3000))
     per, approx, t0 = [], False, time.monotonic()
     info = J.probe(judge.base, judge.key)
     routes = ["chat", "responses"] if info["server"] == "llama.cpp" else ["responses", "chat"]
@@ -213,7 +213,7 @@ def ask_letters(judge, content: str, timeout: float) -> Dict[str, Any]:
                        "chat_template_kwargs": {"enable_thinking": False}}
             if judge.spec.get("jit_ttl"):
                 req["ttl"] = int(judge.spec["jit_ttl"])
-            st, body = gc._post_with_retry(judge.base + ("/v1/responses" if route == "responses"
+            st, body = hj._post_with_retry(judge.base + ("/v1/responses" if route == "responses"
                                                          else "/v1/chat/completions"), req, judge.key, timeout)
             if st == 200:
                 ents = list(J._entries(body.get("output") if route == "responses"

@@ -43,7 +43,8 @@ def _body(text, **kw):
 
 
 class FakeModel:
-    """A model server that records how many requests it is handling at once."""
+    """A model server that records how many requests it is handling at once. It answers chat completions (the
+    upstream) and /v1/systemone (the stage judge: block when `verdict` is in the judged state)."""
 
     def __init__(self, delay=0.05, verdict=None):
         st = self.st = {"n": 0, "now": 0, "max": 0, "order": []}
@@ -69,10 +70,15 @@ class FakeModel:
                     st["order"].append(self.headers.get("X-Tag"))
                 try:
                     time.sleep(delay)                     # the "GPU" work
-                    content = "<think>\n</think> <score> %s </score>" % (
-                        "yes" if (verdict and verdict in raw) else "no")
-                    b = json.dumps({"choices": [{"index": 0, "message": {"role": "assistant", "content": content},
-                                                 "finish_reason": "stop"}]}).encode()
+                    hit = bool(verdict and verdict in raw)
+                    if self.path.endswith("/systemone"):
+                        b = json.dumps({"answers": {
+                            "injection": {"type": "noul", "noul": 0.97 if hit else 0.02},
+                            "disposition": {"type": "choice", "choice": "block" if hit else "allow"},
+                            "severity": {"type": "score", "score": 0.0}}}).encode()
+                    else:
+                        b = json.dumps({"choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+                                                     "finish_reason": "stop"}]}).encode()
                 finally:
                     with lock:                            # counted until the answer exists, not until it is sent:
                         st["now"] -= 1                    # the client may be done reading before this thread returns
@@ -532,7 +538,7 @@ def _post(url, body, headers=None, timeout=60):
 
 
 class Proxy(unittest.TestCase):
-    """The real proxy, a fake LM Studio (upstream + Granite-Guardian-format judge), lockdown."""
+    """The real proxy, a fake LM Studio (upstream + /v1/systemone stage judge), lockdown."""
 
     def _start(self, mode, gate_cfg):
         self.model = FakeModel(delay=0.1, verdict="INJECT-ME")
@@ -541,7 +547,7 @@ class Proxy(unittest.TestCase):
         with open(os.path.join(ROOT, "event_schema.example.json"), encoding="utf-8") as fh:
             cfg = json.load(fh)
         cfg["queue"]["path"] = os.path.join(tmp, "store")
-        cfg["stages"] = {s: {"enabled": True, "judge": "guardian", "model": "granite-guardian-4.1-8b",
+        cfg["stages"] = {s: {"enabled": True, "judge": "systemone", "model": "m",
                              "base_url": self.model.url, "chunk_budget_tokens": 6000, "timeout": 30}
                          for s in ("pre_filter", "post_filter")}
         cfg["posture"] = {"mode": mode}

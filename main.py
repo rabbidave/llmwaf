@@ -32,7 +32,6 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import event_schema  # noqa: E402
 import systemone_client  # noqa: E402
-import guardian_client  # noqa: E402
 import waf_patterns  # noqa: E402
 import admin_ui  # noqa: E402
 import attachments  # noqa: E402
@@ -194,7 +193,7 @@ def http_post(url: str, payload=None, timeout: float = 30.0, api_key=None):
 
 
 class SafeAgentsHandler(BaseHTTPRequestHandler):
-    """HTTP handler for safeagents proxy with granite-guardian integration"""
+    """HTTP handler for the safeagents proxy: WAF, configurable stage judges, phases and posture."""
     
     def __init__(self, *args, **kwargs):
         # NB: BaseHTTPRequestHandler is constructed as (request, client_address, server),
@@ -205,7 +204,6 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
                                    or "http://127.0.0.1:1234")
         self.stripping_config = getattr(server, "stripping_config", None)
         self.event_schema = getattr(server, "event_schema", None)  # loaded dict or None
-        self.granite_guardian_endpoint = getattr(server, "granite_guardian_endpoint", None)
         # Set before handling: the queue gate is the only writer, and without an event_schema it never
         # runs -- the legacy (no --event-schema-config) path then answered 500 on an AttributeError.
         self._last_event_uuid = None
@@ -571,7 +569,7 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
 
             pre_alerts: Any = {}
             pre_block = False
-            guardian_pre_stop = False
+            pre_stop = False
             if lockdown:
                 store = self._store()
                 prior = store.lookup(content_hash_pre) if store is not None else None
@@ -582,9 +580,9 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
                     # known false positive cannot be blocked again by the same stochastic judge.
                     pre_alerts = {"decision": "allow", "alerts": [], "operator_allowed": True}
                 elif self.scanner_enabled():
-                    pre_alerts = self.granite_guardian_pre_filter(raw_input)
-                guardian_pre_stop = _lockdown_stop(pre_alerts)
-                pre_block = (guardian_pre_stop or dotenv_guard_blocked
+                    pre_alerts = self.pre_filter(raw_input)
+                pre_stop = _lockdown_stop(pre_alerts)
+                pre_block = (pre_stop or dotenv_guard_blocked
                              or (pst.get("waf_blocks") and waf_decision == "block")
                              or (llm_waf_block and not operator_allowed)
                              or (phase_block and not operator_allowed))
@@ -628,7 +626,7 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
                 normalized_record = self.forward_to_lm_studio(stripped_content)
                 if lockdown and self.scanner_enabled():
                     # Lockdown judges the response inline too: nothing reaches the agent unjudged.
-                    post_alerts = self.granite_guardian_post_filter(normalized_record)
+                    post_alerts = self.post_filter(normalized_record)
                 if lockdown and self._phase_get() is not None and normalized_record:
                     phase_post = self._phase_get().run(normalized_record, "post_filter")
                     SafeAgentsHandler._counters["phase_runs"] += 1
@@ -750,8 +748,8 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
                                             if SafeAgentsHandler._escalation else "off"),
                 "X-Safeagents-Forwarded": "true" if forwarded else "false",
                 "X-Safeagents-Waf": waf_decision,
-                # per-layer attribution for evaluation and the dashboard: inline guardian pre/post verdicts
-                "X-Safeagents-Guardian": "%s/%s" % (_decision(pre_alerts) or "not-run", _decision(post_alerts) or "not-run"),
+                # per-layer attribution for evaluation and the dashboard: inline stage-judge pre/post verdicts
+                "X-Safeagents-Stages": "%s/%s" % (_decision(pre_alerts) or "not-run", _decision(post_alerts) or "not-run"),
                 "X-Safeagents-Phases": ("%s/%d-triggered/%d-degraded" % (phase_pre.get("verdict"), len(phase_pre.get("triggered") or []),
                                                                         phase_pre.get("degraded") or 0)
                                         if phase_pre.get("verdict") else "off"),
@@ -775,7 +773,7 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
                                "judge_unavailable" if (phase_block and not forwarded and isinstance(phase_pre, dict)
                                                        and phase_pre.get("fail_closed")) else
                                "phase_trigger" if (phase_block and not forwarded) else
-                               "llm_waf" if (llm_waf_block and not forwarded and not guardian_pre_stop) else
+                               "llm_waf" if (llm_waf_block and not forwarded and not pre_stop) else
                                "lockdown_prefilter" if not forwarded else self._decision_reason(final_decision)),
                     "posture": pst["mode"],
                     "forwarded": forwarded,
@@ -966,7 +964,7 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
 
     # --- observe posture: judge AFTER forwarding ------------------------------------------
     # Eventually consistent: every forwarded request is enqueued to a durable FIFO (observe_queue.py)
-    # and judged by ONE worker (the guardian shares the GPU with the agents). Nothing is skipped when
+    # and judged by ONE worker (the judge shares the GPU with the agents). Nothing is skipped when
     # the judge is busy; a restart replays the sealed journal. See observe_queue.py for the contract.
     _observer = None
     _observer_lock = threading.Lock()
@@ -1203,7 +1201,6 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
                 ctx.event_schema = self.event_schema
                 ctx.lm_studio_endpoint = getattr(self, "lm_studio_endpoint", None) or "http://127.0.0.1:1234"
                 ctx.stripping_config = getattr(self, "stripping_config", None)
-                ctx.granite_guardian_endpoint = getattr(self, "granite_guardian_endpoint", None)
                 SafeAgentsHandler._observer = observe_queue.ObserveQueue(
                     os.path.join(os.path.expanduser(qpath), "observe_journal.jsonl"), sealer, ctx._observe_process,
                     max_memory=int(pst.get("observe_max_memory", 2000)),
@@ -1254,8 +1251,6 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
                          "noul": jr.get("score"), "judge_model": named.get("model")}
                 elif name == "systemone":
                     r = systemone_client.judge(view, stage="pre_filter")
-                elif name == "guardian":
-                    r = guardian_client.judge(view, stage="pre_filter")
                 else:
                     continue
                 out[name] = {"decision": r.get("decision"), "noul": r.get("noul"),
@@ -1762,8 +1757,6 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
         try:
             if backend == "systemone":
                 out = systemone_client.judge(content, stage=stage, **kw)
-            elif backend == "guardian":
-                out = guardian_client.judge(content, stage=stage, **kw)
             else:
                 out = scan_content(content, stage=stage, **kw)
             if jv is not None and isinstance(out, dict):
@@ -1773,12 +1766,12 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
             SafeAgentsHandler._counters["degraded_judge"] += 1
             return {"error": str(exc), "alerts": [], "decision": "allow", "degraded": True}
 
-    def granite_guardian_pre_filter(self, content: str) -> Dict[str, Any]:
-        """Pre-filtering hook (name retained for compatibility; backend is configurable)."""
+    def pre_filter(self, content: str) -> Dict[str, Any]:
+        """Pre-filtering hook: the configured pre_filter stage judge."""
         return self._judge("pre_filter", content)
 
-    def granite_guardian_post_filter(self, content: str) -> Dict[str, Any]:
-        """Post-filtering hook (name retained for compatibility; backend is configurable)."""
+    def post_filter(self, content: str) -> Dict[str, Any]:
+        """Post-filtering hook: the configured post_filter stage judge."""
         return self._judge("post_filter", content)
 
 
@@ -1832,7 +1825,6 @@ def main():
                              "for anyone who can reach the port.")
     parser.add_argument("--no-dotenv-guard", dest="dotenv_guard", action="store_false", default=True,
                         help="Disable the dotenv_guard secret-exfil check (on by default).")
-    parser.add_argument("--granite-guardian", dest="granite_guardian", default=None)
     parser.add_argument("--stripping-config", dest="stripping_config", default=None,
                        help="Legacy: path to JSON stripping config (superseded by --event-schema-config)")
     parser.add_argument("--admin-port", type=int, default=0,
@@ -1862,8 +1854,6 @@ def main():
     if args.bind not in ("127.0.0.1", "::1", "localhost"):
         print(f"WARNING: --bind {args.bind} exposes an LM Studio relay (with its API key) beyond this machine")
     print(f"LM Studio endpoint: {args.lm_studio_endpoint}")
-    if args.granite_guardian:
-        print(f"Granite Guardian endpoint: {args.granite_guardian}")
     if args.stripping_config:
         print(f"Stripping config: {args.stripping_config}")
     
@@ -1937,7 +1927,6 @@ def main():
         sys.exit(3)
 
     server.lm_studio_endpoint = args.lm_studio_endpoint
-    server.granite_guardian_endpoint = args.granite_guardian
     server.stripping_config = args.stripping_config
     server.event_schema = event_schema_cfg
     server.dotenv_guard_enabled = args.dotenv_guard

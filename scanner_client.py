@@ -2,7 +2,7 @@
 """scanner_client.py - local Qwen injection scanner backing the safeagents filters.
 
 Talks to the LM Studio proxy (default http://127.0.0.1:1234) with ordinary ChatML
-chat-completion requests -- no Granite risk-name template required. Content longer
+chat-completion requests -- no model-specific risk template required. Content longer
 than the chunk budget is split into token-budgeted chunks and the per-chunk verdicts
 are aggregated (max severity, any-injection decision, per-chunk metadata).
 
