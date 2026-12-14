@@ -1,9 +1,10 @@
 # llmwaf
 
-A companion to Hugging Face's [safeagents](https://github.com/huggingface/safeagents). It judges what agents send
-to a local model server (LM Studio, llama.cpp), records every decision as a signed, hash-chained OCSF event, and can
-stop the agent process that sent an injection. Inside safeagents it runs as a sink that re-judges every flagged
-tool call.
+A companion to Hugging Face's [safeagents](https://github.com/huggingface/safeagents) that judges what agents send
+to a local model server (LM Studio, llama.cpp). **It watches in observe and escalates to lockdown on the first
+injection verdict:** `escalation.py` adds a transient lockdown on top of the configured posture, and it lapses on
+its own once the injections stop. Every decision is a signed, hash-chained OCSF event, and in lockdown a judge with a measured
+SLA can stop the agent process that sent the injection. Inside safeagents it runs as a sink that re-judges every flagged tool call.
 
 ## How it intercepts and stops an agent
 
@@ -34,6 +35,26 @@ tool call.
 ```
 
 **403 means judged and refused; 429 means not judged yet** (send it again after `Retry-After`).
+
+## Posture: observe → lockdown on an injection verdict
+
+| | observe (default) | lockdown (operator, or escalated) |
+|---|---|---|
+| judged | after forwarding, from a durable queue | before forwarding |
+| injection | alert, and lockdown starts at once | 403 + ban |
+| cell with a measured SLA | alert | 403 + ban + the client process is stopped |
+
+- **Escalation** is transient: it holds lockdown for 7 minutes after the last injection or unavailable judge
+  (`--lockdown-cooldown`), then returns to observe; **Release** in the dashboard ends it sooner. Lockdown set by the
+  operator (`posture.mode`) never lapses.
+- **The enforcer** attributes a request to a process through the OS socket table and refuses when it cannot be
+  sure: no attribution, another user's process, a protected image (model servers, the OS). Every decision, taken
+  or refused, is logged. `POST /api/enforcer {"enabled": false}` or `SAFEAGENTS_ENFORCER=0` turns it off.
+- **Releasing a blocked call** needs a token minted for that release. **Allow** in the dashboard answers 428 with
+  an OAuth sign-in URL; the operator signs in (MFA at the provider) and the provider's token is bound to the
+  block: the release is a signed event tied to the block's evidence, carrying the operator's identity and the
+  token's digest, never the token. Any OAuth 2.0 / OpenID Connect provider can mint it; the one built and run
+  here is PayPal's sandbox (`PAYPAL_SANDBOX_CLIENT_ID`, `PAYPAL_SANDBOX_SECRET`, `PAYPAL_SANDBOX_ACCOUNT`).
 
 ## With safeagents
 
@@ -70,16 +91,12 @@ Allowed traffic is forwarded unchanged, with the verdict in `X-Safeagents-*` hea
 |---|---|
 | `llmwaf start` / `restart` | find model runtimes, inventory each with ai-bom, bind it with a signed event, route by model, run the proxy |
 | `llmwaf status` / `test` | is a proxy up and healthy; self-test on a scratch home |
-| `llmwaf judge` | judge stdin (text, a request body, or a Claude Code hook payload); exit 2 = block with `--enforce` |
+| `llmwaf judge` | judge stdin (text or a request body); exit 2 = block with `--enforce` |
 | `llmwaf sink` / `bans` | the safeagents sink's queue and quarantines; bans, with what each cost and saved |
 | `llmwaf score` / `sla` / `verify` | score BrowseSafe++, state the SLA it supports, appraise that SLA |
 | `llmwaf commands --json` | every command, flag, exit code and output schema, for agents |
 
-Exit codes: 0 ok, 1 failed, 2 block, 64 usage, 69 unavailable, 78 config ([CLI.md](CLI.md)). As a Claude Code hook:
-
-```json
-{"hooks": {"PreToolUse": [{"matcher": "Bash|WebFetch", "hooks": [{"type": "command", "command": "llmwaf judge --enforce --require-ear"}]}]}}
-```
+Exit codes: 0 ok, 1 failed, 2 block, 64 usage, 69 unavailable, 78 config ([CLI.md](CLI.md)).
 
 ## Judges
 
@@ -93,25 +110,6 @@ Judges are named in `event_schema.json` → `judges` by model id and endpoint, o
 `localize.json`, which fetches the model with the Hugging Face CLI at a pinned revision and serves it on demand.
 A runtime other than stock llama.cpp is built and run only after the operator approves its fingerprint
 (`python serve.py approve <model>`).
-
-## Postures and kill authority
-
-| | observe (default) | lockdown (operator, or escalated) |
-|---|---|---|
-| judged | after forwarding, from a durable queue | before forwarding |
-| injection | alert, and lockdown starts at once | 403 + ban |
-| cell with a measured SLA | alert | 403 + ban + the client process is stopped |
-
-- **Escalation** returns to observe after 7 minutes (`--lockdown-cooldown`) with no further injection and no
-  unavailable judge, or on **Release** in the dashboard. An operator lockdown (`posture.mode`) never lapses.
-- **The enforcer** attributes a request to a process through the OS socket table and refuses when it cannot be
-  sure: no attribution, another user's process, a protected image (model servers, the OS). Every decision, taken
-  or refused, is logged. `POST /api/enforcer {"enabled": false}` or `SAFEAGENTS_ENFORCER=0` turns it off.
-- **Releasing a blocked call** needs a token minted for that release. **Allow** in the dashboard answers 428 with
-  an OAuth sign-in URL; the operator signs in (MFA at the provider) and the provider's token is bound to the
-  block: the release is a signed event tied to the block's evidence, carrying the operator's identity and the
-  token's digest, never the token. Any OAuth 2.0 / OpenID Connect provider can mint it; the one built and run
-  here is PayPal's sandbox (`PAYPAL_SANDBOX_CLIENT_ID`, `PAYPAL_SANDBOX_SECRET`, `PAYPAL_SANDBOX_ACCOUNT`).
 
 ## Admission and bans
 
