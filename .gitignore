@@ -1,0 +1,14 @@
+__pycache__/
+*.egg-info/
+build/
+dist/
+.venv/
+sla/
+ocsf/
+events/
+sink/
+runs/
+corpora/
+bom/
+runtimes.json
+*.bak-*

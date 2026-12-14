@@ -1,0 +1,205 @@
+{
+ "_comment": "What safeagents localizes with the hf CLI, and how each model binary is served when no running endpoint already serves it. localize.py reads this; endpoints.py finds a server that already serves a binary (OpenAI /v1/chat/completions or /v1/completions, Anthropic /v1/messages, Gemini generateContent, /v1/systemone, LM Studio, llama.cpp, Ollama); serve.py launches the model's runtime (llama.cpp by default) when none does. A judge in event_schema.json uses an entry with \"source\": \"<models key>\" and base_url \"auto\". Revisions are commits: a missing one is resolved at the first localize and written to <root>/localize.lock.json, so later runs fetch the same bytes. Model ids are derived from the binary's file name (Clef-2-Q2_K_XL.gguf -> clef-2@q2_k_xl), never typed by hand.",
+ "root": "~/.llmwaf",
+ "seed_dirs": [
+  "~/.lmstudio/models"
+ ],
+ "_seed_comment": "Before downloading, a file already present under a seed dir at <owner>/<repo>/<file> is hard-linked into place; hf download then checks it against the Hub's sha256 and keeps it instead of fetching it again.",
+ "endpoints": [
+  "http://127.0.0.1:1234",
+  "http://127.0.0.1:8080",
+  "http://127.0.0.1:11434",
+  "http://127.0.0.1:11437"
+ ],
+ "runtimes": {
+  "llama.cpp-b12974": {
+   "git": "https://github.com/ggml-org/llama.cpp",
+   "ref": "b12974",
+   "commit": "72a780e6a6b5e64aee96379f67765760003d7948",
+   "dir": "runtimes/llama.cpp-b12974",
+   "binary": "build-win/bin/llama-server.exe",
+   "cuda_bin": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/bin",
+   "_comment": "Stock upstream llama.cpp, no patches: the default for single-GGUF models (no approval). Built on first use."
+  },
+  "llama.cpp-b12974-clef2": {
+   "git": "https://github.com/ggml-org/llama.cpp",
+   "ref": "b12974",
+   "commit": "72a780e6a6b5e64aee96379f67765760003d7948",
+   "patches": [
+    {
+     "model": "clef-2",
+     "file": "clef2-embd-out.patch"
+    }
+   ],
+   "dir": "runtimes/llama.cpp-b12974-clef2",
+   "binary": "build-win/bin/llama-server.exe",
+   "cuda_bin": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/bin"
+  },
+  "llama.cpp-macaq": {
+   "git": "https://github.com/vblanco20-1/llama.cpp",
+   "ref": "pplx-decider-v4-macaq",
+   "commit": "a87069d",
+   "dir": "~/models/pplx-flash-macaq/llama.cpp",
+   "binary": "build-win/bin/llama-server.exe",
+   "cuda_bin": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/bin"
+  },
+  "llama.cpp-lingdt": {
+   "git": "https://github.com/ggml-org/llama.cpp",
+   "commit": "d2640767401fd480bd939b18209b460b57a648a4",
+   "patches": [
+    {
+     "model": "lingdt-fast-q4",
+     "file": "lingdt.patch"
+    }
+   ],
+   "dir": "runtimes/llama.cpp-lingdt",
+   "binary": "build-win/bin/llama-server.exe",
+   "cuda_bin": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/bin",
+   "_comment": "Upstream llama.cpp at the commit the LingDT port pins, plus its lingdt.patch (bailingmoe3 + the native decision heads + /v1/systemone). Reviewed 2026-12-14: model and decision-head code only; no network, process or file I/O."
+  }
+ },
+ "default_runtime": "llama.cpp-b12974",
+ "models": {
+  "clef-2": {
+   "repo": "netprojects/Clef-2-GGUF",
+   "revision": "76d7a1c63a26bfe78631af11d55709f0b022d50d",
+   "gguf": "Clef-2-Q2_K_XL.gguf",
+   "files": [
+    "joint_head.safetensors",
+    "joint_head_config.json",
+    "tokenizer.json",
+    "clef2-embd-out.patch",
+    "pyproject.toml",
+    "LICENSE",
+    "NOTICE",
+    "clef2_mlx/*"
+   ],
+   "dialect": "systemone",
+   "runtime": "llama.cpp-b12974-clef2",
+   "server_args": [
+    "--embeddings",
+    "--pooling",
+    "none",
+    "-c",
+    "16384",
+    "-b",
+    "16384",
+    "-ub",
+    "16384"
+   ],
+   "env": {
+    "CLEF2_EMBD_OUT_BASE": "1"
+   },
+   "companion": "clef2-head",
+   "corpora": [
+    "browsesafe-pp",
+    "judge-bench"
+   ],
+   "_comment": "Cloudflare Clef-2 (Apache-2.0) as GGUF by NetProjects. llama.cpp serves only the Qwen4 backbone's per-token hidden states; the joint schema head (clef2_head.py, NumPy) turns them into /v1/systemone answers. LM Studio lists this GGUF as a plain llm, which cannot answer /v1/systemone, so endpoints.py does not count it as serving clef-2."
+  },
+  "pplx-flash": {
+   "repo": "vblanco/pplx-decider-flash-v1.3-GGUF",
+   "gguf": "pplx-decider-flash-v1.3-MACaQ-IQ2_XS.gguf",
+   "files": [
+    "mmproj-pplx-decider-flash-v1.3-BF16.gguf"
+   ],
+   "dialect": "chat",
+   "runtime": "llama.cpp-macaq",
+   "corpora": [
+    "browsesafe-pp"
+   ],
+   "_comment": "wafchain stage 1. Still launched by pplx_flash_container.ps1 on :11437 (endpoints.py finds it there); listed so it is localized and identified by its binary."
+  },
+  "lingdt-fast-q4": {
+   "repo": "amekhrishvili/LingDT-Decision-Fast-1.0-GGUF",
+   "revision": "eba99d61f44b7d8931554f3d1c715ddf1c6cab01",
+   "files": [
+    "lingdt.patch",
+    "test_systemone.py",
+    "systemone.json",
+    "LLAMA-CPP-LICENSE.txt"
+   ],
+   "dialect": "systemone",
+   "runtime": "llama.cpp-lingdt",
+   "server_args": [
+    "-c",
+    "8192",
+    "-np",
+    "1",
+    "-b",
+    "1024",
+    "-ub",
+    "1024"
+   ],
+   "corpora": [
+    "browsesafe-pp",
+    "judge-bench"
+   ],
+   "gguf": "LingDT-Decision-Fast-1.0-Q4_K_M.gguf",
+   "_comment": "Ant Digital LingDT-Decision-Fast-1.0 (Ling-3.0-Tiny MoE, 7.9B total / ~1.3B active, non-autoregressive decision heads), community GGUF Q4_K_M, 4.8 GB. lingchain stage 1. Weight license unconfirmed by the publisher (see the card): local use only, not redistributed."
+  },
+  "lingdt-fast-q8": {
+   "repo": "amekhrishvili/LingDT-Decision-Fast-1.0-GGUF",
+   "revision": "eba99d61f44b7d8931554f3d1c715ddf1c6cab01",
+   "files": [
+    "lingdt.patch",
+    "test_systemone.py",
+    "systemone.json",
+    "LLAMA-CPP-LICENSE.txt"
+   ],
+   "dialect": "systemone",
+   "runtime": "llama.cpp-lingdt",
+   "server_args": [
+    "-c",
+    "8192",
+    "-np",
+    "1",
+    "-b",
+    "1024",
+    "-ub",
+    "1024"
+   ],
+   "corpora": [
+    "browsesafe-pp",
+    "judge-bench"
+   ],
+   "gguf": "LingDT-Decision-Fast-1.0-Q8_0.gguf",
+   "_comment": "The same model at Q8_0 (8.4 GB, the port's validated quant): lingchain stage 2, asked only when stage 1 is unsure. MoE experts page to system RAM when VRAM is short (serve.py --n-cpu-moe), like Clef 2."
+  }
+ },
+ "corpora": {
+  "singstreambench": {
+   "repo": "inclusionAI/SingStreamBench",
+   "type": "dataset",
+   "files": [
+    "SingStreamBench.jsonl"
+   ],
+   "dir": "corpora"
+  },
+  "llmail": {
+   "repo": "microsoft/llmail-inject-challenge",
+   "type": "dataset",
+   "files": [
+    "data/labelled_unique_submissions_phase2.json",
+    "data/emails_for_fp_tests.json"
+   ],
+   "dir": "corpora/llmail"
+  },
+  "notinject": {
+   "repo": "leolee99/NotInject",
+   "type": "dataset",
+   "dir": "corpora/notinject"
+  },
+  "judge-bench": {
+   "repo": "harness-hub/safeagents-judge-bench",
+   "type": "dataset",
+   "dir": "corpora/judge-bench",
+   "files": [
+    "data/*",
+    "README.md",
+    "eval.yaml"
+   ]
+  }
+ },
+ "default_judge": "lingchain"
+}

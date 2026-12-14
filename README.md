@@ -1,2 +1,281 @@
 # llmwaf
-A configurable firewall &amp; webapp
+
+A companion to Hugging Face's [safeagents](https://github.com/huggingface/safeagents) (it chains onto its journal and sinks, below): a loopback proxy in front of an OpenAI-compatible model server (LM Studio or llama.cpp `llama serve`)
+that judges what agents send and receive, records every event, and, when an operator says so, stops
+the agent process that sent an injection.
+
+Agents opt in by pointing their base URL at `http://127.0.0.1:8787/v1`. Proxied routes:
+`/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings`, `/api/v1/chat`;
+`GET /v1/models` passes through; anything else is refused. Allowed traffic is forwarded transparently:
+the body is the upstream completion and the verdict rides in `X-Safeagents-*` headers.
+
+## `llmwaf`: the same pipeline as a command
+
+`pip install "llmwaf[attest]"` gives one stdlib-only command,
+with no daemon of its own. The judges still need a model server (LM Studio or llama.cpp). Start with
+`llmwaf status` and `llmwaf test`; every command has `--help`, `--json` everywhere gives versioned documents,
+and exit codes are 0 ok, 1 failed, 2 block, 64 usage, 69 unavailable, 78 config ([CLI.md](CLI.md)):
+
+| command | does | exit |
+|---|---|---|
+| `llmwaf status [URL\|PORT]` | is a proxy up: posture, judges, SLA, traffic, bans (reads `/health`; loads no judges) | 0 up; 1 degraded; 69 not answering |
+| `llmwaf test [--live [URL]]` | self-test against a scratch home: config loads, a benign prompt is allowed, an obvious injection is detected; `--live` also checks a proxy | 0 passed; 1 a case failed |
+| `llmwaf start` | install ai-bom, find every model runtime (LM Studio, llama.cpp, Ollama, OpenAI-compatible), inventory each as CycloneDX, bind it with a signed OCSF 5020 event, route requests by model, start the proxy | 0 started; 69 a port is held by something else |
+| `llmwaf restart` | stop the llmwaf proxy on `--port` (only an llmwaf process), then `start` | as `start` |
+| `llmwaf commands --json` | every command, flag, exit code and JSON schema id, for agents | 0 |
+| `llmwaf judge` | stdin (plain text, an OpenAI / Anthropic / Responses / completions request body, or a Claude Code hook payload) through every phase x judge; one signed OCSF event per cell | 0 allow; 2 block with `--enforce` |
+| `llmwaf proxy` | the inline proxy below | |
+| `llmwaf score` | score BrowseSafe++ in the SDK's seeded order (needs `browsesafe-pp`) | |
+| `llmwaf sla` | the current SLA from what is scored, attested as a signed OCSF event | |
+| `llmwaf verify` | appraise it into an EAR; `--challenge N` / `--singprobe FILE` draw a nonce-seeded sample and score it live | 0 affirming (a warning is noted on stderr); 1 otherwise |
+
+`judge --require-ear` takes thresholds only from an SLA whose event, report and EAR carry the same
+fingerprint, whose appraisal is affirming and fresh (`--ear-max-age`), and whose judges are unchanged.
+Only those cells may block; anything else is reported, not enforced.
+
+As a Claude Code hook (`.claude/settings.json`), with an allowed prompt producing no output:
+
+```json
+{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "llmwaf judge --enforce --require-ear"}]}],
+           "PreToolUse": [{"matcher": "Bash|WebFetch", "hooks": [{"type": "command", "command": "llmwaf judge --enforce --require-ear"}]}]}}
+```
+
+State (chains, keys, SLA, scores) lives in `--home` / `LLMWAF_HOME`: this folder when run from it,
+else `~/.llmwaf`. Config: `--config`, `LLMWAF_CONFIG`, `<home>/event_schema.json`, or the shipped example.
+
+## Runtimes: found, inventoried, bound, re-validated
+
+`llmwaf start` probes every candidate endpoint (`LLMWAF_ENDPOINTS`, `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
+`GOOGLE_GEMINI_BASE_URL`, `localize.json` `endpoints`) and binds each one that answers, skipping other llmwaf proxies:
+
+1. **Inventory**: `ai-bom scan` (Trusera, CycloneDX) over the served model's folder and the runtime's executable folder.
+   Random `bom-ref`s are replaced by content hashes and components sorted, so the same runtime always has the same digest;
+   the file is stored as `<home>/bom/<sha256>.cdx.json`.
+2. **Bind**: one signed OCSF Software Inventory Info [5020] per runtime on the `llmwaf-runtimes` chain: the runtime,
+   its dialects and models, the BOM digest, and the head of upstream safeagents' hash-chained journal, so the chains anchor each other.
+3. **Route**: `<home>/runtimes.json` maps each model id to its runtime. A copy that is already loaded wins over one a
+   server only lists, so a request for a model running on llama.cpp never makes LM Studio JIT-load a second copy.
+4. **Re-validate**: with `runtimes.poll_s` > 0 the proxy re-inventories every bound runtime on that period and compares
+   BOM digest and model list. Only drift (changed, new, gone) becomes a new event; an unchanged runtime keeps its binding.
+
+Local API keys are only ever sent to loopback runtimes.
+
+### Default judge: lingchain
+
+When no decision model is configured, the shipped config judges with `lingchain`: two quants of
+[LingDT-Decision-Fast-1.0](https://huggingface.co/amekhrishvili/LingDT-Decision-Fast-1.0-GGUF) (a 7.9B MoE decision model,
+~1.3B active, native decision heads over `/v1/systemone`). Q4_K_M decides; when it is unsure, Q8_0 runs deferred and may
+amend the verdict. Both are fetched with the Hugging Face CLI (`hf`, else `uvx hf`) at a pinned revision and served on
+demand, with a TTL, on upstream llama.cpp plus the port's `lingdt.patch`. A patched runtime is built and run only after the
+operator approves its fingerprint (`python serve.py approve lingdt-fast-q4`). The model publisher has not stated a weight
+license; llmwaf references the weights and never redistributes them.
+
+## Pipeline: payload > regex > normalized > verdict
+
+```
+                 ┌──────────── payload ─────────────┐   judge_view.extract_text (as received)
+request ──views──┼──────────── regex ───────────────┤   waf_patterns.regex_strip(payload)
+                 └──────────── normalized ──────────┘   judge_view.canonicalize(payload)
+                         │ each view x each judge, concurrently (3 x N cells)
+                         ▼
+                  verdict = any cell over its threshold
+                         │
+         observe ────────┴──────── lockdown
+   forward first, judge after      judge first; block before forwarding;
+   (eventually consistent IDS)     enforcer stops the client on a calibrated trigger (IDP)
+```
+
+`normalized` is derived from the payload, not from the regex view: `regex_strip` deletes the Unicode
+tag channel that normalization decodes, so chaining them would hide the smuggled text.
+
+Every cell is a leaf of a merkle-style commitment (view sha256, judge, model, score, threshold); phase
+nodes chain; the root includes the verdict and is returned as `X-Safeagents-Phase-Root`.
+`phase_engine.verify()` recomputes it from the stored event. Per view, LZMA size/ratio and the
+normalized compression distance from the payload are recorded as evidence of how much each phase
+changed what the judges saw (never a trigger on its own).
+
+## Judges
+
+Configured by model ID and endpoint in `event_schema.json` → `judges`; the same spec works against
+LM Studio and llama.cpp (the server type is probed). Kinds:
+
+| kind | transport | shipped judge |
+|---|---|---|
+| `systemone` | `/v1/systemone` decision model, typed noul/score, one forward pass | `d1q` = d1-omni-2b-paretrix (also `d1`, `d1-600m`) |
+| `prompt` | chat completion with a fixed classifier prompt, logprob score; `n` looks per page | `clairic` = clairic-flash@q2_k (also `lfm3`) |
+| `guardian` | Granite Guardian chat contract | not in the shipped phase set |
+
+**Default: regex > decision model > LM, as one two-step judge.** `phases.judges: ["d1q>clairic"]`,
+`phases.views: ["regex"]`: on the regex view, d1q scores every request; at or above `phases.stage1` (0.5)
+clairic is asked too, and the cell's score is clairic's P(yes) (0.0 below stage1). One cell, one threshold,
+one composite SLA. On the first 320 BrowseSafe++ pairs d1q matched d1 (AUROC within 0.01) at about 3.5x
+the speed, and lfm3's 4-bit quant lost AUROC, so the LM stage is clairic.
+
+**n-per-prompt.** An LM judge's `n` is how many looks it takes per page. With temperature 0 and P(yes)
+read from logprobs, the same question asked twice gives the same number, so look k uses phrasing k and
+moves the chunk boundaries k/n of a chunk along (an injection one boundary splits is whole in another
+look); the page's score is the mean (`aggregate`: mean | max | median). Deterministic, so a verifier's
+replay reproduces it; n is part of the judge's identity, so an SLA at n = 3 is its own SLA.
+
+`models.py load verify [--sync-config]` loads every judge with a `load` block on LM Studio (decision
+models need an eval **and physical** batch that holds a whole state), verifies each with a probe, and
+can write the identifiers LM Studio assigned back into the config. llama.cpp endpoints are verify-only.
+
+## Postures and kill authority
+
+| | observe (boot default) | lockdown (operator or escalated) |
+|---|---|---|
+| when judged | after forwarding, on a durable queue | before forwarding, inline |
+| trigger | alert | block (403) |
+| calibrated trigger | alert (kill only if `phases.kill_in_observe`) | block + enforcer stops the client |
+| uncalibrated trigger | alert | block + alert, **no kill** |
+
+Kill authority belongs only to cells whose threshold came from a measured SLA (see [SLA.md](SLA.md)).
+The enforcer (`enforcer.py`) attributes the request to a process via the OS socket table and refuses to
+act when it cannot: no attribution, a different owner than the proxy (Windows token SID / POSIX uid),
+a protected image (model servers, OS processes) or PID. Every decision, taken or refused, is appended to
+`<queue.path>/enforcer.jsonl`.
+
+The person who started safeagents controls both switches: posture (`event_schema.json` →
+`posture.mode`, restart to apply) and the enforcer (`POST /api/enforcer {"enabled": false}` on the admin
+port with `X-Safeagents-Admin-Token`, or `SAFEAGENTS_ENFORCER=0`; `SAFEAGENTS_ENFORCER_DRY_RUN=1`
+logs kills without sending them).
+
+## SLA: expected, else built from BrowseSafe++
+
+safeagents expects an SLA for its phase judges (`sla.py`). Thresholds come from `phases.thresholds` if
+set, else from `sla/current.json`, whose cells count only while each judge's kind, weights, quant and
+prompt are unchanged. When the proxy starts in observe with no usable SLA, it builds one in the
+background from the BrowseSafe++ SDK (`browsesafe-pp`, see `requirements.txt`): `bench/bsp_corpus.py` scores
+the corpus in the SDK's seeded random order at every phase input over two checkpoints (`sla.checkpoints`,
+default 2,000 pairs then `"auto"`, the size `confidence`/`halfwidth`/`epsilon`/`use` require), then
+`bench/sla_plan.py` certifies each cell at α/k on the scored random prefix and writes `sla/current_sla.md`
+(per-cell τ, FPR and recall with intervals, unmet requirements, ETA). Each checkpoint that certifies
+rewrites `current.json` and notifies; progress is in `GET /health` → `sla` and the dashboard.
+If the judges' server stops answering (LM Studio down), the build pauses and resumes by itself; scored
+pages are kept and errored ones retried. `--no-calibrate` turns this off; `POST /api/sla {"action": "calibrate"}` reruns it and
+`{"action": "report"}` reports the current SLA from what is scored so far, without scoring.
+Every LM output (judge cells, llm-waf, corpus scores) and every SLA state is an OCSF event on a signed
+record_integrity chain, optionally exported over OTLP; the SLA is RATS Evidence with a verifier that
+issues an EAR. See [OCSF.md](OCSF.md). The manual procedure
+and the ledger are in [SLA.md](SLA.md).
+
+## Chained onto safeagents: `llmwaf.sink` + the quarantine plugin
+
+huggingface/safeagents (atif-scan, one decision model) is the first judge; llmwaf validates or invalidates
+each of its decisions, with the retries safeagents' sinks leave out:
+
+```
+safeagents start http://127.0.0.1:8080 \
+    --plugin hf://harness-hub/safeagents-dotenv-plugin@31a86996772102bb29cf52611aa27963a81094c7 \
+    --plugin plugins/llmwaf-quarantine/llmwaf_quarantine.py:checks \
+    --sink llmwaf.sink:sink
+llmwaf sink            # pending, validated / invalidated / unvalidated, quarantined sessions
+```
+
+- every blocked / flagged / suspicious call is sealed to `<home>/sink/journal.jsonl` before the callback
+  returns, then judged by the phase judges (wafchain, the deferred 27B inline); no verdict = retry, 2 s
+  doubling to 5 min, 8 attempts (`LLMWAF_SINK_MAX_ATTEMPTS`, `LLMWAF_SINK_BACKOFF_S`), then `unvalidated`.
+- a call that ran and is an injection, or a confirmed `dotenv_guard.*` exfiltration attempt, quarantines its
+  session (conversation root, plus the process when attribution is unambiguous): the plugin then blocks
+  every tool call from it through safeagents' own block path, whatever the harness. The process is stopped
+  gracefully, then forcibly (`LLMWAF_SINK_KILL=0` to turn off). `llmwaf sink --release KEY` lifts it.
+- inside this proxy the chain's deferred stage retries the same way (`posture.amend_max_attempts`,
+  `amend_backoff_s`) and each amended event records `validated` / `invalidated` / `unvalidated`.
+
+## Escalation: observe → lockdown on an injection verdict
+
+`escalation.py` adds a transient lockdown on top of the configured posture:
+
+1. In observe, a judge returns an **injection** verdict (any stage, calibrated or not, including a late
+   deferred-stage verdict). Unsure at the deepest stage only alerts. No SLA is needed.
+2. A notification goes out on every UI: Windows toast (or `notify-send`), the dashboard banner, the
+   log and `<queue.path>/escalation.jsonl`; `X-Safeagents-Escalation` carries the state.
+3. Lockdown engages at once (the rule is the operator's standing approval).
+4. Escalated lockdown returns to observe after `--lockdown-cooldown` seconds (default 420 = 7 min) with no
+   further injection and no unavailable judge; each one restarts the clock. **Release** in the dashboard
+   (`POST /api/escalation {"action": "release"}`) ends it early.
+
+Operator lockdown (`posture.mode = lockdown`) is never released by this, and the override never touches
+the config: a restart returns to the configured posture. The older SLA-gated path (pending recommendation, Approve,
+`--auto`) was retired on 2026-12-11; SLA thresholds still give cells kill authority in lockdown.
+
+## One inference at a time, and bans that cannot be re-rolled
+
+Bursts are accepted; the GPU never sees more than one request. `gate.py` gives every POST to an inference
+route (chat/completions, completions, responses, embeddings, `/v1/systemone`, messages) one machine-wide
+slot (`gate.max_inflight` = 1), shared by the proxy, its judges, `llmwaf score`, `llmwaf verify
+--challenge` and tests, through `~/.llmwaf/gate` (a lock file + one priority ticket per process). Waiters
+go by priority -- **interactive** (the proxy) > **live** (out-of-band judging) > **suite** (scoring, tests) --
+then arrival; a client may lower its own priority with `X-Llmwaf-Priority: suite`. The proxy is threaded so
+a burst is accepted, keyed and queued, not left in the TCP backlog, and it admits at most `gate.max_queue`
+requests (`max_queue_per_key` identical, `max_queue_per_host` from one host) and `gate.max_connections`
+connections: beyond that, **429 + Retry-After** before any inference.
+
+`banlist.py` keys a ban by **(hash of the underlying host, hash of the parameters)**. The host is the TCP
+peer (X-Forwarded-For only from `bans.trusted_proxies`) and the host of a declared `X-Llmwaf-Source-URI`,
+canonical across spellings (`2130706433`, `0x7f.1`, `::ffff:127.0.0.1`, IDNA, ports, userinfo). The
+parameters are one SHA-256 over a length-prefixed concatenation of the canonical content-bearing body
+fields, **without** sampling and transport knobs (temperature, seed, top_p, n, max_tokens, stream, model...)
+and immune to key order, whitespace, zero-width padding and text-part arrays: a blocked request re-sent
+with another seed is the same key, so nobody samples their way past a stochastic judge. A block bans its
+key, and bans the host that sent it outright: **15 min** on its first offense, **1 h** on the second, **1 day**
+on every one after (`bans.host_tiers_s`, remembered `offense_memory_days`; verdicts landing while the host is
+already banned count once). A host the gate sheds 20 times a minute is banned for 10 minutes (`flood`);
+`bans.hosts` / `bans.uris` and `llmwaf bans --ban` are banned outright. Key bans follow `bans.enforce`
+(default: enforced in lockdown, recorded in observe -- an unproven verdict on one request must not block);
+host bans (offense, flood, config, operator) hold in every posture, observe included. Loopback -- every local
+agent -- is never banned host-wide automatically; for local agents the host that offends is the declared
+source. An operator's allow in the dashboard lifts the judge's ban on that request.
+
+Every gate event (`queued`, `started`, `done` with wait and run ms, `shed`, `ban_hit`) is recorded against
+the request's key in `<home>/bans.sqlite` (SQLite in WAL mode: every process writes to it; zvec allows one
+writer per collection), so `llmwaf bans` shows for each ban what it cost and what it saved:
+
+```powershell
+llmwaf bans                          # host, params, source, hits, queued, shed, done, wait_s, reason
+llmwaf bans --ban https://evil.example/a?x=1 [--ttl 3600]
+llmwaf bans --unban 6e91f75571ff[/ef661082]
+llmwaf bans --hash 0x7f.1            # canonical form + hashes
+python -m pytest tests/test_bans.py  # the DDoS / ban suite
+```
+
+## Run
+
+```powershell
+uv run --no-project --with requests python models.py load verify --sync-config
+$bs = "browsesafe-pp @ git+https://github.com/perplexityai/browsesafe-plus-plus@95f99494b4bdafec41a8a50ddcefbb795fbae68f"
+uv run --no-project --with requests --with zvec --with cryptography --with $bs python main.py `
+    http://127.0.0.1:1234 8787 --event-schema-config event_schema.json --bind 127.0.0.1 --admin-port 8790 [--lockdown-cooldown 420]
+```
+
+On Windows, `safeagents_service.ps1 [-CooldownSeconds 420]` does both (and is what the
+`\Safeagents\Proxy` scheduled task runs). Admin dashboard and API on `127.0.0.1:8790`: `/api/events`,
+`/api/event/<id>`, `/api/stats`, `/api/action`, `/api/rescan`, `/api/enforcer`, `/api/escalation`, `/api/sla`.
+
+## Headers
+
+`X-Safeagents-Decision`, `-Event-Id`, `-State`, `-Posture`, `-Forwarded`, `-Profile`, `-Content-Hash`,
+`-Content-Hash-Post`, `-Waf`, `-Phases` (`verdict/N-triggered/M-degraded`), `-Phase-Root`, `-LLM-WAF`,
+`-Guardian`, `-Client` (`image/pid`), `-Attachments`, `-Judge-Degraded`, `-Escalation`
+(`armed|engaged/<s left>|operator_lockdown|disabled`). `-Posture` is the effective posture.
+
+## Layout
+
+| file | role |
+|---|---|
+| `main.py` | proxy, postures, queue wiring, headers |
+| `gate.py`, `banlist.py` | one inference in flight machine-wide, admission; bans by host hash x params hash |
+| `phase_engine.py` | views, cells, thresholds, merkle commitment, complexity evidence |
+| `enforcer.py` | guarded process termination + log |
+| `sla.py`, `escalation.py` | SLA thresholds + BrowseSafe++ calibrator; observe → lockdown escalation, cooldown, notifications |
+| `judges.py`, `systemone_client.py`, `guardian_client.py`, `scanner_client.py` | judge transports |
+| `models.py` | load + verify judge models, sync identifiers |
+| `judge_view.py`, `waf_patterns.py`, `llm_waf_model.py` | views, regex layer, llm-waf |
+| `event_schema.py` / `event_schema.json` | config schema and the shipped config (`event_schema.example.json` is the test fixture) |
+| `event_store.py`, `observe_queue.py`, `attachments.py`, `client_attrib.py`, `admin_ui.py`, `clairic_schematize.py` | events, durable queue, attachment vault, PID attribution, dashboard, schematization |
+| `ocsf_emit.py` | OCSF events for every LM output and SLA state: record_integrity chains, ES256, OTLP export ([OCSF.md](OCSF.md)) |
+| `bench/` | BrowseSafe++ scoring (`bsp_corpus.py`), conformal SLA (`bsp_conformal.py`; corpus size and current SLA: `sla_plan.py`; RATS verifier: `sla_verify.py`; schema check: `ocsf_validate.py`), SDK detector plug-ins (`safeagents_bsp.py`), transformers server for d1 (`d1_transformers_server.py`) |
+| `tests/` | offline (mock upstream, mock judges): `python -m pytest safeagents/tests` |
+
+Apache-2.0; see `LICENSE` and `NOTICE`.

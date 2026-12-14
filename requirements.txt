@@ -1,0 +1,47 @@
+# llmwaf runtime dependencies
+# ---------------------------------------------------------------------------
+# The proxy and every security layer around it are deliberately stdlib-only (the one dependency below
+# builds SLAs, it is not on the request path):
+#   main.py, phase_engine.py, enforcer.py, judges.py, models.py, event_schema.py, waf_patterns.py,
+#   judge_view.py, scanner_client.py, systemone_client.py, guardian_client.py, clairic_schematize.py,
+#   event_store.py, escalation.py, sla.py -> Python >= 3.9 standard library only.
+#
+# event_store.py imports zvec lazily and keeps working without it (exact-hash index + JSONL append
+# log); the loss is reported in GET /health as a degraded flag rather than crashing the proxy.
+#
+# Rationale (learned the hard way here): the interactive shell auto-activates a venv that has no
+# `requests`, and a filter that dies on ImportError silently degrades to regex while still looking
+# healthy in the logs. A security control must not depend on a package being installed.
+#
+# The models do the heavy lifting, served locally by LM Studio / llama.cpp -- nothing to pip install:
+#   d1-omni-600M, d1-Omni-2B -> POST /v1/systemone        (typed IDS verdicts: noul / score)
+#   LFM3-Omni-2B             -> POST /v1/chat/completions  (classifier prompt, logprob score)
+#   clairic-flash@q2_k       -> POST /v1/chat/completions with response_format json_schema (optional schematize)
+#
+# Tests are stdlib unittest too:  python -m unittest discover -s tests   (or pytest tests)
+#
+# ---------------------------------------------------------------------------
+# SLA -- BrowseSafe++ SDK. safeagents expects an SLA for its phase judges and builds one from this corpus
+# when none is usable (sla.py -> bench/bsp_corpus.py + bench/bsp_conformal.py). Not on PyPI; latest (each
+# scoring run records the dataset commit it used). Without it the proxy still runs; triggers alert/block but never kill or escalate, and
+# GET /health reports sla.calibration.state = sdk_missing.
+# ---------------------------------------------------------------------------
+browsesafe-pp @ git+https://github.com/perplexityai/browsesafe-plus-plus
+
+# ---------------------------------------------------------------------------
+# OPTIONAL -- zvec: durable, WAL-backed in-process store + near-duplicate search for event_store.py.
+# Apache-2.0, needs 64-bit Python 3.10-3.14. The boot cascade passes it via `uv run --with zvec`.
+# Without it: bans and event identities still survive restarts (JSONL rehydration); embeddings do not.
+# ---------------------------------------------------------------------------
+# zvec>=0.8
+
+# ---------------------------------------------------------------------------
+# OPTIONAL -- only if you want upstream Clairic's typed heads (per-field confidence, p_null,
+# character-span evidence), which the GGUF path does NOT expose. Not required by any code here.
+# Upstream is Apache-2.0: https://huggingface.co/Cloudflare/clairic-flash
+# ---------------------------------------------------------------------------
+# torch>=2.6
+# transformers>=4.51
+# xgrammar>=0.1.15
+# huggingface-hub>=0.26
+# pillow>=11

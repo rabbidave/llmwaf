@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
+    env:
+      LLMWAF_NOTIFY_DESKTOP: "0"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: pytest
+        shell: bash            # one quoting on every runner
+        run: uv run --no-project --with ".[test]" --with-requirements requirements-browsesafe.txt python -m pytest -q -p no:cacheprovider -rfs tests
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Build sdist and wheel
+        run: uv build
+      - name: Check metadata
+        run: uvx twine check dist/*
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  ai-bom:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # SARIF upload to code scanning
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: AI-BOM (CycloneDX)
+        uses: Trusera/ai-bom@v3.6.0
+        with:
+          path: .
+          format: cyclonedx
+          output: ai-bom.cdx.json
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ai-bom-cyclonedx
+          path: ai-bom.cdx.json
+          if-no-files-found: error
+      # Fork PRs get a read-only token, so code-scanning upload is skipped for them.
+      - name: AI-BOM (SARIF to code scanning)
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: Trusera/ai-bom@v3.6.0
+        with:
+          path: .
+          format: sarif

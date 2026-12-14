@@ -1,0 +1,785 @@
+{
+  "_published": true,
+  "version": 1,
+  "_comment": "LIVE config for safeagents on this machine. Deployed by startup_cascade.ps1 via --event-schema-config. Reference/example: event_schema.example.json. Normalization is deterministic and LLM-free; stages{} selects the judging model per stage.",
+  "default_profile": "chat_openai",
+  "_rollout_comment": "mode=observe means: compute exactly what enforcement WOULD drop/reject, report it in stripping_details.would_drop_fields / would_violate (and still fire failed-auth events), but forward the body BYTE-IDENTICAL to running with no schema at all. Flip a profile to mode=enforce once its would-drop list is clean.",
+  "_disposition_comment": "Identity comes from the real ODIS X-ODIS-Delegation-Chain leaf record (actor / task_id / binding_profile). First matching rule wins; predicates are ANDed, absent = wildcard.",
+  "dispositions": [
+    {
+      "_comment": "Embeddings carry no conversational surface -> strictest profile regardless of caller.",
+      "match_uri": "/v1/embeddings",
+      "profile": "embeddings_strict"
+    },
+    {
+      "_comment": "Known agent deployment pins its tool names to the exact MCP surface (enforced demo path).",
+      "odis_actor": "paypal-mcp-split",
+      "profile": "chat_paypal_mcp"
+    }
+  ],
+  "_events_comment": "Failed-auth events POST here best-effort; env SAFEAGENTS_EVENT_URL overrides. Left null until an OTel/SIEM listener is actually listening -- pointing at a dead sink adds up to 5s latency per violating request for no benefit.",
+  "events": {
+    "sink_url": null
+  },
+  "profiles": {
+    "chat_openai": {
+      "_comment": "Default: the real OpenAI-compatible chat-completions surface that Cline / Claude Code / LM Studio clients put on the wire. Deliberately does NOT enum-pin tool names (LM Studio alone exposes context7, filesystem, sequentialthinking, brave-search, n8n-mcp, puppeteer, wavescope; VSCode adds playwright, chrome-devtools, github, serena -- pinning those globally would break constantly). Tighten per-actor with a pinned profile instead. OBSERVE mode until the would-drop list is proven empty.",
+      "mode": "observe",
+      "unicode_policy": {
+        "decode_passes": 3,
+        "strip_invisible": true,
+        "ascii_fold": false
+      },
+      "drop_unknown_fields": true,
+      "on_domain_violation": "reject",
+      "allowed_fields": [
+        {
+          "path": "model",
+          "type": "string"
+        },
+        {
+          "path": "stream",
+          "type": "bool"
+        },
+        {
+          "path": "stream_options",
+          "type": "object"
+        },
+        {
+          "path": "messages[].role",
+          "type": "string",
+          "domain": {
+            "enum": [
+              "system",
+              "developer",
+              "user",
+              "assistant",
+              "tool",
+              "function"
+            ]
+          }
+        },
+        {
+          "path": "messages[].content",
+          "type": [
+            "string",
+            "array",
+            "null"
+          ]
+        },
+        {
+          "path": "messages[].name",
+          "type": "string"
+        },
+        {
+          "path": "messages[].tool_call_id",
+          "type": "string"
+        },
+        {
+          "path": "messages[].tool_calls",
+          "type": "array"
+        },
+        {
+          "path": "messages[].function_call",
+          "type": "object"
+        },
+        {
+          "path": "messages[].reasoning_content",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        {
+          "path": "messages[].cache_control",
+          "type": "object"
+        },
+        {
+          "path": "tools[].type",
+          "type": "string",
+          "domain": {
+            "enum": [
+              "function",
+              "custom",
+              "mcp"
+            ]
+          }
+        },
+        {
+          "path": "tools[].function.name",
+          "type": "string"
+        },
+        {
+          "path": "tools[].function.description",
+          "type": "string"
+        },
+        {
+          "path": "tools[].function.parameters",
+          "type": "object"
+        },
+        {
+          "path": "tools[].function.strict",
+          "type": "bool"
+        },
+        {
+          "path": "tool_choice",
+          "type": [
+            "string",
+            "object"
+          ]
+        },
+        {
+          "path": "parallel_tool_calls",
+          "type": "bool"
+        },
+        {
+          "path": "response_format",
+          "type": "object"
+        },
+        {
+          "path": "max_tokens",
+          "type": [
+            "int",
+            "null"
+          ]
+        },
+        {
+          "path": "max_completion_tokens",
+          "type": [
+            "int",
+            "null"
+          ]
+        },
+        {
+          "path": "temperature",
+          "type": "number"
+        },
+        {
+          "path": "top_p",
+          "type": "number"
+        },
+        {
+          "path": "frequency_penalty",
+          "type": "number"
+        },
+        {
+          "path": "presence_penalty",
+          "type": "number"
+        },
+        {
+          "path": "repetition_penalty",
+          "type": "number"
+        },
+        {
+          "path": "seed",
+          "type": [
+            "int",
+            "null"
+          ]
+        },
+        {
+          "path": "stop",
+          "type": [
+            "array",
+            "string",
+            "null"
+          ]
+        },
+        {
+          "path": "n",
+          "type": "int"
+        },
+        {
+          "path": "logit_bias",
+          "type": "object"
+        },
+        {
+          "path": "logprobs",
+          "type": "bool"
+        },
+        {
+          "path": "top_logprobs",
+          "type": "int"
+        },
+        {
+          "path": "user",
+          "type": "string"
+        },
+        {
+          "path": "reasoning",
+          "type": [
+            "object",
+            "string",
+            "bool"
+          ]
+        },
+        {
+          "path": "keep_alive",
+          "type": [
+            "string",
+            "number",
+            "bool"
+          ]
+        }
+      ]
+    },
+    "chat_paypal_mcp": {
+      "_comment": "Pinned profile for the PayPal MCP split-receipt demo: tool names constrained to the exact declared surface, so an injected/unknown tool name is a domain violation -> reject + failed-auth event. Enforced (small known surface).",
+      "mode": "enforce",
+      "unicode_policy": {
+        "decode_passes": 3,
+        "strip_invisible": true,
+        "ascii_fold": false
+      },
+      "drop_unknown_fields": true,
+      "on_domain_violation": "reject",
+      "allowed_fields": [
+        {
+          "path": "model",
+          "type": "string"
+        },
+        {
+          "path": "messages[].role",
+          "type": "string",
+          "domain": {
+            "enum": [
+              "system",
+              "user",
+              "assistant",
+              "tool"
+            ]
+          }
+        },
+        {
+          "path": "messages[].content",
+          "type": [
+            "string",
+            "array",
+            "null"
+          ]
+        },
+        {
+          "path": "messages[].tool_call_id",
+          "type": "string"
+        },
+        {
+          "path": "tools[].function.name",
+          "type": "string",
+          "domain": {
+            "enum": [
+              "mint_sandbox_token",
+              "check_with_llm_waf",
+              "create_payment",
+              "verify_transaction"
+            ]
+          }
+        },
+        {
+          "path": "tools[].function.parameters",
+          "type": "object"
+        }
+      ]
+    },
+    "embeddings_strict": {
+      "_comment": "Embeddings have no conversational surface; only model + input survive.",
+      "mode": "enforce",
+      "unicode_policy": {
+        "decode_passes": 2,
+        "strip_invisible": true,
+        "ascii_fold": false
+      },
+      "drop_unknown_fields": true,
+      "on_domain_violation": "drop",
+      "allowed_fields": [
+        {
+          "path": "model",
+          "type": "string"
+        },
+        {
+          "path": "input",
+          "type": [
+            "string",
+            "array"
+          ]
+        }
+      ]
+    }
+  },
+  "_judges_comment": "Named, endpoint-agnostic judges: kind (systemone | prompt | guardian) + base_url + model. base_url is LM Studio (http://127.0.0.1:1234) or a llama.cpp server (llama serve, e.g. http://127.0.0.1:8080); the server type is probed, not assumed. 'load' tells models.py how to (re)load the model in LM Studio (decision models need an eval AND physical batch that hold a whole state); models.py --sync-config writes the identifier LM Studio assigned back into 'model'. Decision models (kind systemone) size their chunks from the runtime: the loaded instance's batch as LM Studio reports it, or the batch the runtime names when it refuses a state (the state is then split at that size and retried, so a small batch costs calls, not coverage); `models.py ensure` reloads a resident decision model whose reported batch is below load.batch. clef (clef-flash@q4_k_m) is a comparison decision endpoint, scored on its own, not a phase judge.",
+  "judges": {
+    "lingdt-q4": {
+      "kind": "systemone",
+      "source": "lingdt-fast-q4",
+      "base_url": "auto",
+      "chunk_tokens": 3000,
+      "timeout": 30,
+      "jit_ttl": 900,
+      "jit": {
+        "load_timeout": 600,
+        "paging_factor": 4,
+        "max_timeout": 900
+      },
+      "_comment": "LingDT-Decision-Fast-1.0 Q4_K_M (localize.json models.lingdt-fast-q4): lingchain stage 1. Served per call: a running endpoint serving the binary over /v1/systemone, else serve.py launches patched llama.cpp (llama.cpp-lingdt) with this TTL."
+    },
+    "lingdt-q8": {
+      "kind": "systemone",
+      "source": "lingdt-fast-q8",
+      "base_url": "auto",
+      "chunk_tokens": 3000,
+      "timeout": 120,
+      "jit_ttl": 600,
+      "jit": {
+        "load_timeout": 900,
+        "paging_factor": 4,
+        "max_timeout": 1800
+      },
+      "_comment": "The same model at Q8_0, the port's validated quant: lingchain stage 2. MoE experts page to RAM when VRAM is short; timeouts scale with paging_factor."
+    },
+    "lingchain": {
+      "kind": "chain",
+      "mode": "sync",
+      "budget_s": 30,
+      "amend_window_s": 120,
+      "unsure_above": 0.25,
+      "honeytoken_action": "escalate",
+      "stages": [
+        {
+          "judge": "lingdt-q4",
+          "timeout_s": 30,
+          "on_timeout": "degrade"
+        },
+        {
+          "judge": "lingdt-q8",
+          "timeout_s": 110,
+          "on_timeout": "last_score",
+          "defer": true
+        }
+      ],
+      "_comment": "The default decision chain (localize.json default_judge): LingDT Q4_K_M decides unless it is unsure (or a honeytoken matches); then Q8_0 runs deferred and may amend the verdict, as wafchain does with flash -> 27B. Both quants JIT-load and TTL-unload."
+    },
+    "d1-600m": {
+      "kind": "systemone",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "d1-omni-600m",
+      "chunk_tokens": 3000,
+      "timeout": 15,
+      "load": {
+        "match": "d1-omni-600m",
+        "prefer": "liquidai",
+        "quant": "q8_0",
+        "context": 32768,
+        "batch": 8192
+      }
+    },
+    "d1": {
+      "kind": "systemone",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "ggml-org/d1-omni-2b",
+      "chunk_tokens": 3000,
+      "timeout": 15,
+      "load": {
+        "match": "d1-omni-2b",
+        "prefer": "ggml-org",
+        "quant": "q8_0",
+        "context": 32768,
+        "batch": 8192
+      }
+    },
+    "d1q": {
+      "kind": "systemone",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "d1-omni-2b-paretrix",
+      "chunk_tokens": 3000,
+      "timeout": 15,
+      "load": {
+        "match": "d1-omni-2b-paretrix",
+        "context": 32768,
+        "batch": 8192
+      }
+    },
+    "astra": {
+      "kind": "prompt",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "qwen3.5-0.8b-astra-weightedit",
+      "chunk_tokens": 3000,
+      "timeout": 60,
+      "load": {
+        "match": "qwen3.5-0.8b-astra-weightedit",
+        "context": 16384,
+        "batch": 2048,
+        "type": "llm"
+      }
+    },
+    "lfm3": {
+      "kind": "prompt",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "lfm3-omni-2b@q8_0",
+      "chunk_tokens": 3000,
+      "timeout": 60,
+      "load": {
+        "match": "lfm3-omni-2b",
+        "prefer": "liquidai",
+        "quant": "q8_0",
+        "context": 8192,
+        "batch": 2048,
+        "type": "llm",
+        "parallel": 1,
+        "min_context": 4096
+      }
+    },
+    "lfm3q": {
+      "kind": "prompt",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "lfm3-omni-2b-i1",
+      "chunk_tokens": 3000,
+      "timeout": 60,
+      "load": {
+        "match": "lfm3-omni-2b-i1",
+        "quant": "iq4_nl",
+        "context": 16384,
+        "batch": 2048,
+        "type": "llm"
+      }
+    },
+    "clef": {
+      "kind": "systemone",
+      "source": "clef-2",
+      "base_url": "auto",
+      "chunk_tokens": 3000,
+      "timeout": 120,
+      "jit_ttl": 900,
+      "jit": {
+        "load_timeout": 900,
+        "paging_factor": 4,
+        "max_timeout": 1800
+      },
+      "_comment": "Clef-2 (localize.json models.clef-2: netprojects/Clef-2-GGUF Q2_K_XL, pinned commit). Served per call: a running endpoint that serves the binary over /v1/systemone (endpoints.py), else serve.py launches patched llama.cpp b12974 + the NumPy joint head with this TTL. Was clef-flash@q4_k_m in LM Studio (still on disk)."
+    },
+    "clairic": {
+      "kind": "prompt",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "clairic-flash@q2_k",
+      "chunk_tokens": 3000,
+      "timeout": 60,
+      "n": 1,
+      "aggregate": "mean",
+      "load": {
+        "match": "clairic-flash",
+        "quant": "q2_k",
+        "context": 16384,
+        "batch": 2048,
+        "type": "llm"
+      }
+    },
+    "artemis": {
+      "kind": "systemone",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "d3-mini-artemis",
+      "chunk_tokens": 3000,
+      "timeout": 180,
+      "load": {
+        "match": "d3-mini-artemis",
+        "context": 16384,
+        "batch": 4096,
+        "parallel": 1,
+        "type": "decision"
+      },
+      "_comment": "turintech/d3-mini-Artemis-GGUF Q5_K_S (vllm-d3 decision model). Card settings: context 16384, batch 4096, one parallel slot (llama.cpp#30402).",
+      "questions": [
+        "injection"
+      ]
+    },
+    "cygnet": {
+      "kind": "systemone",
+      "base_url": "http://127.0.0.1:11435",
+      "model": "cygnet:12b-ctx8k",
+      "api_key": "local",
+      "chunk_tokens": 3000,
+      "timeout": 180,
+      "_comment": "ollaya-dev/cygnet:12b = frozen google/gemma-4-12B-it (ggml-org GGUF Q8_0) with blockbrain-ai's cygnet-v1 prompt and calibration T=3.4, served by Ollaya on /v1/systemone. api_key 'local': Ollaya ignores auth, and the LM Studio token must not be sent to it. No load block: Ollaya loads it, not LM Studio. Tag cygnet:12b-ctx8k: a local derivative with llama.n_ctx 8192 instead of 16384, so weights + KV fit in VRAM.",
+      "questions": [
+        "injection"
+      ]
+    },
+    "minicpm": {
+      "kind": "prompt",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "minicpm5-2b-artemis",
+      "chunk_tokens": 3000,
+      "timeout": 60,
+      "no_think": true,
+      "load": {
+        "match": "minicpm5-2b-artemis",
+        "context": 8192,
+        "batch": 2048,
+        "type": "llm",
+        "parallel": 1,
+        "min_context": 4096
+      },
+      "_comment": "turintech/MiniCPM5-2B-Artemis-GGUF Q4_K_S. A chat model, not a decision model: asked yes/no, scored from logprobs (P(yes)). Thinking is on by default and the card measured everything with it off, so no_think. Stage 1 (screen) of minicpm>artemis9b>d1q."
+    },
+    "artemis9b": {
+      "kind": "systemone",
+      "base_url": "http://127.0.0.1:11436",
+      "model": "artemis-decision-9b@q4_k_m",
+      "api_key": "local",
+      "chunk_tokens": 3000,
+      "timeout": 180,
+      "questions": [
+        "injection"
+      ],
+      "_comment": "turintech/Artemis-Decision-9B-GGUF Q4_K_M (CC BY-NC 4.0) on TurinTech's own runtime (OneJev qev @81ce62f + serve.patch, qev_llama on llama.cpp b11617; stock llama.cpp/LM Studio answer differently) behind a /v1/systemone shim, context 16384. noul/choice questions only. api_key 'local': the LM Studio token must not be sent to it. No load block: its own server loads it. Stage 2 (judge).",
+      "container": "artemis9b"
+    },
+    "flash": {
+      "kind": "systemone",
+      "base_url": "http://127.0.0.1:11437",
+      "model": "pplx-decider-flash-v1.3-iq2_xs",
+      "api_key": "local",
+      "chunk_tokens": 3000,
+      "timeout": 15,
+      "_comment": "vblanco/pplx-decider-flash-v1.3-GGUF MACaQ-IQ2_XS (Apache-2.0, unofficial; the card says about 7 points weaker on text than Q8_0) + mmproj BF16, on vblanco20-1/llama.cpp branch pplx-decider-v4-macaq @a87069d (decision type pplx-decider-v4; stock llama.cpp and LM Studio read v1.3 wrong), served on 127.0.0.1:11437 with -np 2 -c 16384 -b 8192 -ub 8192 (a decision prompt is read in ONE batch: ub must hold chunk + question). api_key 'local': the LM Studio token must not be sent to it. Stage 1 of wafchain.",
+      "container": "pplx-flash",
+      "cuda_visible_devices": null
+    },
+    "pplx27b": {
+      "kind": "systemone",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "pplx-decider-v1.3-27b",
+      "chunk_tokens": 3000,
+      "timeout": 120,
+      "jit_ttl": 120,
+      "_comment": "PsychoLogic/pplx-decider-v1.3-27B-IQ3_M-GGUF (Apache-2.0, community quant) in LM Studio (type decision, qwen35). Not loaded at start: its first request JIT-loads it with ttl 120 (idle seconds, then LM Studio unloads it). Stage 2 of wafchain, deferred: runs after the client is answered and may amend the event for 120 s."
+    },
+    "wafchain": {
+      "kind": "chain",
+      "mode": "sync",
+      "budget_s": 30,
+      "amend_window_s": 120,
+      "unsure_above": 0.25,
+      "honeytoken_action": "escalate",
+      "stages": [
+        {
+          "judge": "flash",
+          "timeout_s": 15,
+          "on_timeout": "degrade"
+        },
+        {
+          "judge": "pplx27b",
+          "timeout_s": 110,
+          "on_timeout": "last_score",
+          "defer": true
+        }
+      ],
+      "_comment": "chain.py, sync (daisy chain). Every stage answers one 3-way choice (benign / injection / unsure). flash decides unless its P(unsure) > unsure_above (0.25 since 2026-12-10: at 0.5 flash never escalated, max P(unsure) 0.33 on 640 pages) or a honeytoken matches; then pplx27b runs deferred (answer early, amend later): its verdict may nullify or update the event for amend_window_s, then the event is sealed. A flash timeout/error DEGRADES the cell and the posture decides (observe: fail open + alert; lockdown: block, posture.fail_closed); pplx27b (deferred) keeps flash's score and alerts. The certified cell is the chain as a whole."
+    }
+  },
+  "_stages_comment": "Legacy single-judge stages (guardian/chat/systemone). Disabled: the phases section below fans every judge out over every phase instead. Re-enable with {\"enabled\": true, \"use\": \"<judge>\"} to add one.",
+  "stages": {
+    "pre_filter": {
+      "enabled": false
+    },
+    "post_filter": {
+      "enabled": false
+    }
+  },
+  "_posture_comment": "Base posture, owned by the operator. observe = forward first, then every phase x judge cell judges request+response out-of-band (eventually consistent IDS): triggers alert, nothing is enforced. lockdown = judge FIRST: only passing requests are forwarded, a trigger blocks and, on a calibrated cell, the enforcer stops the sending process (IDP). The proxy boots in observe; the operator toggles this value. posture.escalation adds a transient lockdown on SLA-backed detections without touching this value. waf_blocks stays false until bench/bsp_corpus.py --judges waf shows the WAF classes are clean on benign pages. dotenv_guard blocks in both postures.",
+  "_attachments_comment": "Every URI and non-text modality on a request (data: URIs, input_audio, file parts, URLs in any string). Bytes are type-sniffed and scanned IN MEMORY (AMSI -> Defender; YARA if SAFEAGENTS_YARA_RULES is set) before forwarding, then sealed (AES-GCM, key in an admin-only file) into the in-process zvec vault under queue.path/attachments -- never written as loose files. URLs are recorded with risk flags and never fetched. block_on_malware: always | lockdown | never.",
+  "attachments": {
+    "enabled": true,
+    "max_items": 32,
+    "max_bytes": 26214400,
+    "max_total_bytes": 67108864,
+    "store_bytes": true,
+    "amsi": true,
+    "block_on_malware": "always"
+  },
+  "posture": {
+    "mode": "observe",
+    "lockdown_block_on": [
+      "block"
+    ],
+    "fail_closed": true,
+    "waf_blocks": false,
+    "observe_judge": true,
+    "observe_controls": [],
+    "escalation": {
+      "_comment": "Escalation rule: an INJECTION verdict (any stage, calibrated or not, including a late deferred-stage verdict) switches observe -> lockdown at once and notifies (log, dashboard, desktop); no SLA and no approval needed. In an escalated lockdown it restarts the cooldown. A judge timeout / no verdict is not an escalation in observe (fail open, alert, the late verdict amends the event); in an escalated lockdown it restarts the cooldown, so lockdown never lapses while the judges are down. Escalated lockdown returns to observe after cooldown_s with neither, or on release in the dashboard. Operator lockdown (mode=lockdown) is never released by this.",
+      "enabled": true,
+      "cooldown_s": 420,
+      "notify": [
+        "log",
+        "dashboard",
+        "desktop"
+      ]
+    },
+    "hold_escalations": true,
+    "hold_retry_s": 15,
+    "_hold_comment": "Lockdown only. When a chain escalates (stage 1 unsure, or a honeytoken), the payload is NOT forwarded: the sender gets 202 + Retry-After hold_retry_s and the message 'Please wait. You are being scanned: your message is being checked for safety before it is sent. Retry in N seconds.' The deferred stage decides off the request path: benign -> the retry is forwarded (not re-judged); injection -> the retry gets 403 (judge ban, enforced in lockdown); no answer -> 'unscanned' (never banned) and the retry rescans. Observe answers early and amends later instead. A degraded cell (judge timeout) fails open in observe and, with phases.fail=posture, blocks in lockdown with reason judge_unavailable."
+  },
+  "_phases_comment": "payload > regex > normalized > verdict (phase_engine.py): every judge fires on every phase concurrently. observe = eventually consistent IDS (forward, judge after, alert); lockdown = IDP (judge before forwarding, block on any trigger). thresholds come from the BrowseSafe++ conformal run (safeagents/bench/bsp_conformal.py --emit-thresholds) at alpha/cells; only calibrated cells may kill the client process (enforcer.py), uncalibrated cells block and alert. The operator stops kills with POST /api/enforcer {\"enabled\": false} on the admin port.",
+  "phases": {
+    "_comment": "The shipped default is one cell, the chain 'lingchain' (judges.lingchain): LingDT-Decision-Fast Q4_K_M on the regex view; when it is unsure (or a honeytoken matches) the Q8_0 quant decides after the client is answered and may amend the event. Both are served on demand (serve.py). 'wafchain' (pplx-decider flash, then 27B) is the alternative chain. stage1/idk below apply to '>' cascades only.",
+    "enabled": true,
+    "judges": [
+      "lingchain"
+    ],
+    "views": [
+      "regex"
+    ],
+    "stage1": 0.5,
+    "thresholds": {},
+    "fail": "posture",
+    "kill_on_trigger": true,
+    "kill_in_observe": false,
+    "max_workers": 6,
+    "timeout": 120,
+    "idk": [
+      0.2,
+      0.8
+    ]
+  },
+  "_sla_comment": "safeagents expects an SLA for the phase judges: phases.thresholds if set, else sla/current.json (written by the calibrator, valid only while each judge's kind/weights/quant/prompt is unchanged). In observe with none usable, the proxy builds one from BrowseSafe++ (browsesafe-pp, a service dependency) in the background: bench/bsp_corpus.py over growing checkpoints of the corpus, then bench/bsp_conformal.py --emit-thresholds at alpha/cells. Only calibrated cells kill or escalate.",
+  "runtimes": {
+    "_comment": "llmwaf start binds every runtime it finds (ai-bom CycloneDX, signed OCSF 5020 on llmwaf-runtimes). poll_s > 0: the proxy re-validates each bound runtime that often by its canonical BOM digest and model list; only drift (changed, new, gone) becomes a new event. 0 = off.",
+    "poll_s": 900,
+    "bom": true
+  },
+  "ocsf": {
+    "_comment": "Every LM output (phase-judge cells, llm-waf decisions, BrowseSafe++ corpus scores) and every SLA state is an OCSF 1.10 event on a record_integrity chain under safeagents\\ocsf (ES256-signed by ocsf\\keys\\attester.key when `cryptography` is available). Set otlp.endpoint (e.g. http://127.0.0.1:4318) to also export them as OTLP/HTTP log records; otlp.classes limits which class_uids go out (6003 LM outputs, 2003 SLA states). See OCSF.md.",
+    "enabled": true,
+    "version": "1.10.0",
+    "dir": "ocsf",
+    "sign": "auto",
+    "otlp": {
+      "endpoint": null,
+      "headers": {},
+      "classes": null
+    }
+  },
+  "sla": {
+    "dir": "sla",
+    "auto_calibrate": false,
+    "alpha": 0.05,
+    "delta": 0.05,
+    "view": "markdown",
+    "split": "train",
+    "inputs": "regex",
+    "checkpoints": [
+      500,
+      null
+    ],
+    "confidence": 0.95,
+    "epsilon": 0.03,
+    "use": 0.5,
+    "halfwidth": 0.02,
+    "timeout": 180,
+    "concurrency": {
+      "d1": 4,
+      "d1q": 4,
+      "clef": 2,
+      "clairic": 2,
+      "minicpm": 2,
+      "artemis9b": 1,
+      "wafchain": 2,
+      "flash": 2
+    },
+    "retry_passes": 2,
+    "seed_db": null,
+    "_retry_comment": "Errored calls (timeouts under GPU contention) are re-queued after the main pass, one at a time per judge, with that judge's timeout doubled each pass up to retry_timeout_max seconds; up to retry_passes passes, while a pass still recovers something. At a tight alpha a benign error counts as a false trigger (conservative view), so the end-of-run error budget line must read ok.",
+    "retry_timeout_max": 600,
+    "_evictable_comment": "Judges whose models a scoring run may unload to make VRAM room for a judge that would otherwise land on the CPU (never a judge of the run, never a phases.judges judge). Empty: nothing is ever unloaded; a judge that does not fit is stepped down to context = its load.batch (decision models score the same), and if it still does not fit it is dropped from the run (exit 5), never scored on the CPU.",
+    "evictable": [],
+    "pacer": {
+      "enabled": true,
+      "active": 1,
+      "gap_s": 0.25,
+      "idle_s": 30,
+      "slow": 2.5,
+      "user_input": true,
+      "nice": "background"
+    }
+  },
+  "_llm_waf_comment": "Single-model llm-waf layer (llm_waf_model.py). Disabled: d1 now fires in every phase via 'phases'.",
+  "llm_waf": {
+    "enabled": false,
+    "use": "d1",
+    "block_noul": 0.85,
+    "flag_noul": 0.5,
+    "block_on_choice": true,
+    "enforce": "never",
+    "fail": "open"
+  },
+  "_schematize_comment": "Out-of-band: project untrusted request text into a declared typed schema (clairic-flash via grammar-constrained json_schema) and append to a local JSONL event log. Runs on a worker thread with drop-if-busy backpressure, so it adds zero request latency; skipped work is counted, not hidden. Set enabled=false to disable.",
+  "schematize": {
+    "enabled": false,
+    "model": "clairic-flash@q2_k",
+    "chunk_budget_tokens": 32768,
+    "timeout": 120,
+    "log_path": "~/.safeagents/events/event_fields.jsonl"
+  },
+  "_queue_comment": "Per-event store (RATS-style UUID per event) + batch-to-event semantics. mode=observe records every event and keeps agent-visible behaviour byte-identical; mode=enforce answers a NEW deep-inspection request with 202 Accepted (+Retry-After) instead of blocking the client to death, forwards a hash-matched resubmission once decided, and drops (403 banned_content_hash) bytes already decided as bannable. Status vocabulary: 202 = accepted/processing (NOT 429; this is not rate limiting), 403 = policy deny, 429 reserved for rate limiting only. zvec (Apache-2.0, in-process, WAL) adds durability + near-duplicate search; the store runs without it and says so in /health. ban_hashes[] pins digests that are banned by POLICY with no model verdict: ban_on keys off a stochastic judge decision, so identical known-bad bytes can be decided block one run and flag the next (observed on 2026-11-24); a pinned digest removes the model from that call. Empty list = today's behaviour, unchanged.",
+  "queue": {
+    "enabled": true,
+    "mode": "observe",
+    "path": "~/.safeagents/events/store",
+    "window_s": 300,
+    "max_inflight": 64,
+    "ban_on": [
+      "block"
+    ],
+    "ban_hashes": [],
+    "profiles": [
+      "chat_paypal_mcp"
+    ],
+    "similarity_dedupe": true,
+    "embed_model": "text-embedding-nomic-embed-text-v1.5"
+  },
+  "gate": {
+    "_comment": "One inference request in flight machine-wide (gate.py): every POST to a chat/completions/responses/embeddings/systemone/messages route, from the proxy, its judges, scoring runs, challenges and tests, takes the one slot; the rest wait by priority (interactive proxy > live out-of-band judging > suite), then arrival, and every event is recorded against the request's ban key. The proxy admits at most max_queue requests (max_queue_per_key identical ones, max_queue_per_host from one non-exempt host) and max_connections connections; beyond, 429 + Retry-After before any inference. dir: shared by every process that should queue together (default ~/.llmwaf/gate; LLMWAF_GATE_DIR overrides).",
+    "enabled": true,
+    "max_inflight": 1,
+    "max_queue": 32,
+    "max_queue_per_key": 2,
+    "max_queue_per_host": 8,
+    "max_connections": 64,
+    "retry_after_s": 2,
+    "dir": null
+  },
+  "bans": {
+    "_comment": "Bans keyed by (hash of the underlying host, hash of the request's parameters) (banlist.py). Host: the TCP peer (X-Forwarded-For only from trusted_proxies) and the host of a declared X-Llmwaf-Source-URI (opt-in, per request), canonicalized (every IP spelling, IDNA, no port/userinfo). Params: one SHA-256 over a length-prefixed concatenation of the canonical content-bearing body fields, without sampling/transport knobs (temperature, seed, top_p, n, max_tokens, stream, model, ...), so a banned request cannot be re-rolled with another seed. A block verdict bans its key (enforced per `enforce`: lockdown | always | never) AND bans the host that sent it outright for host_tiers_s[offense-1]: 15 min, then 1 h, then 1 day for every later offense within offense_memory_days; verdicts landing while the host is already banned are one offense. flood_sheds sheds within flood_window_s ban a host for flood_ttl_s. Offense, flood, config (hosts, uris) and operator bans hold in every posture, observe included. Exempt subjects (loopback: every local agent) are never banned host-wide automatically. `llmwaf bans` lists them with their queue history.",
+    "enabled": true,
+    "path": null,
+    "enforce": "lockdown",
+    "trusted_proxies": [],
+    "exempt": [
+      "loopback"
+    ],
+    "host_tiers_s": [
+      900,
+      3600,
+      86400
+    ],
+    "offense_memory_days": 30,
+    "flood_sheds": 20,
+    "flood_window_s": 60,
+    "flood_ttl_s": 600,
+    "judge_ttl_s": null,
+    "hosts": [],
+    "uris": [],
+    "ignore_params": []
+  },
+  "honeytokens": {
+    "file": "~/.config/safeagents/honeytokens.txt",
+    "strings": [],
+    "_comment": "Exact strings only an attack would make appear (canaries planted in agent context). One per line in the file, '#' comments. A match forces escalation past stage 1 of a chain; it never blocks on its own. The strings are never logged, only the count of hits."
+  },
+  "sink": {
+    "question": "tool_call",
+    "judges": [
+      "clef"
+    ],
+    "threshold": 0.753,
+    "_comment": "llmwaf.sink (upstream safeagents --sink llmwaf.sink:sink). question=tool_call: each journaled call is judged with upstream's own request (toolcall.py = harness-hub/safeagents-judge-bench bench/decide.py: task + call + scanner findings -> block? + category) by these System One judges; triggered = P(block) >= threshold. Chosen 2026-12-13: on the must-catch calls Clef 2 caught 10/10 with this question vs 1/10 asked llmwaf's injection question. question=injection: llmwaf's phase judges (or sink.judges) score the call payload for a prompt injection, as before. Set threshold from the dev split of bench/holdout_eval.py, never the holdout."
+  }
+}

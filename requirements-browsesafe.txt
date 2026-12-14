@@ -1,0 +1,2 @@
+# BrowseSafe++ SDK, latest (not on PyPI). Each scoring run records the dataset commit it used.
+browsesafe-pp @ git+https://github.com/perplexityai/browsesafe-plus-plus

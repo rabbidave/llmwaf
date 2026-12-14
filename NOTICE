@@ -1,0 +1,60 @@
+safeagents proxy — event-space normalization layer
+Copyright (c) 2026 safeagents contributors
+
+This product includes software developed as part of the safeagents workspace.
+
+LICENSE
+-------
+Unless a file states otherwise in its SPDX header, source files here are licensed
+under the Apache License, Version 2.0 (see LICENSE).
+
+PROVENANCE / THIRD-PARTY NOTICE
+-------------------------------
+Some code in this directory is NOT original and carries different provenance that
+the project-wide Apache-2.0 choice does NOT retroactively cover:
+
+* waf_patterns.py — RESOLVED 2026-11-20. The owner attested authorship of this file and
+  released it under Apache-2.0, so the earlier provenance blocker is cleared.
+  History kept for auditability: it was previously recorded as "inner-sourced from llm-waf
+  v0.2.0", whose local checkout carried no LICENSE file and whose git remote pointed at an
+  unrelated project (rabbidave/sidekick.git) — i.e. provenance could not be established from
+  the artifacts on disk, which is why it was gated rather than assumed.
+
+* dotenv_guard checks in main.py — a faithful port of the public plugin
+  https://huggingface.co/harness-hub/safeagents-dotenv-plugin (regexes + semantics).
+  Verify that repo's license before redistribution; the port is detection-only.
+
+DESIGN DECISIONS (2026-11-19)
+-----------------------------
+1. Disposition identity binds to the real ODIS X-ODIS-Delegation-Chain leaf record
+   (actor / task_id / binding_profile), not a bespoke header.
+2. Domain violations: always emit a failed-auth event; "reject" mode returns 403 and does
+   not forward, "drop" mode continues with offending values removed. Per-profile via
+   on_domain_violation.
+3. Domain-value source of truth is intended to be repo->policy (all valid permutations
+   normalized). Repo2RLEnv (Apache-2.0) is the chosen substrate but emits Harbor RL tasks,
+   not field schemas -- an adapter is required; see event_schema.load_policy_from_repo().
+4. Project license: Apache-2.0 (see LICENSE). Chosen over MIT because this is security
+   tooling others will implement against, so the explicit contributor patent grant matters;
+   there is no dependency-compatibility pressure pushing toward MIT (runtime is stdlib-only).
+
+DESIGN DECISIONS (2026-11-20)
+-----------------------------
+5. Judgment backend is config-selectable per stage (stages.<stage>.judge = "chat" | "systemone").
+   Default on this machine is systemone against the decision model `clef-flash`: typed probabilistic
+   verdicts (noul / choice / score) in well under a second. The chat path cost 15-200s per scan and,
+   when its pinned model could not load, silently returned decision=allow — judging that looked healthy
+   while doing nothing. /v1/systemone accepts DECISION models only; clairic-flash is rejected there.
+6. Judge unavailability is loud: transient failures retry (bounded), then report degraded=True and a
+   decision from SAFEAGENTS_IDS_ON_ERROR (default "flag", never silent allow). Coverage loss must be
+   observable, especially under load — that is when it would otherwise disappear.
+7. Event schematization is out-of-band by default: clairic-flash projects untrusted text into a
+   declared typed schema via grammar-constrained json_schema, on a worker thread with drop-if-busy
+   backpressure (skips counted, not hidden). Zero added request latency; the pipeline is eventually
+   consistent rather than inline-blocking.
+8. Schematization output is ADVISORY, not authoritative. Measured: extraction quality depends far more
+   on the prompt template than on quantization (terse prompt produced has_injection=false on an actual
+   injection). The labelled per-field template in clairic_schematize.build_prompt() is part of the
+   contract; do not replace it with a generic one-liner.
+9. Rollout uses mode="observe" for broad profiles: compute and report what enforcement WOULD drop,
+   forward the body byte-identically, then flip to "enforce" once the would-drop list is proven clean.

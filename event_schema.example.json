@@ -1,0 +1,347 @@
+{
+  "version": 1,
+  "_comment": "Deterministic event-space normalization + per-stage model config for the safeagents proxy. Normalization (profiles/dispositions) is deterministic and LLM-free; stages{} selects which model judges pre vs post. See event_schema.py. SPDX-License-Identifier: Apache-2.0",
+  "default_profile": "chat_openai",
+  "_disposition_comment": "Identity comes from the real ODIS X-ODIS-Delegation-Chain leaf record (actor / task_id / binding_profile), not a bespoke header. First matching rule wins; predicates are ANDed, absent = wildcard.",
+  "dispositions": [
+    {
+      "_comment": "Embeddings traffic gets the strict profile regardless of who is calling (no conversational surface).",
+      "match_uri": "/v1/embeddings",
+      "profile": "embeddings_strict"
+    },
+    {
+      "_comment": "A known agent/deployment identified by its ODIS leaf actor pins a stricter profile with tool names constrained to the exact MCP surface.",
+      "odis_actor": "paypal-mcp-split",
+      "profile": "chat_paypal_mcp"
+    }
+  ],
+  "_events_comment": "Failed-auth events (domain violations) are POSTed best-effort here; env SAFEAGENTS_EVENT_URL overrides. Set to null to disable.",
+  "events": {
+    "sink_url": null
+  },
+  "profiles": {
+    "chat_openai": {
+      "_comment": "Allow-listed OpenAI chat-completion shape. Anything not reachable by an allowed path is dropped -> that's the surface constraint.",
+      "unicode_policy": {
+        "decode_passes": 3,
+        "strip_invisible": true,
+        "ascii_fold": false
+      },
+      "drop_unknown_fields": true,
+      "on_domain_violation": "reject",
+      "allowed_fields": [
+        {
+          "path": "model",
+          "type": "string"
+        },
+        {
+          "path": "stream",
+          "type": "bool"
+        },
+        {
+          "path": "temperature",
+          "type": "number"
+        },
+        {
+          "path": "messages[].role",
+          "type": "string",
+          "domain": {
+            "enum": [
+              "system",
+              "user",
+              "assistant",
+              "tool"
+            ]
+          }
+        },
+        {
+          "path": "messages[].content",
+          "type": "string"
+        },
+        {
+          "path": "tools[].function.name",
+          "type": "string"
+        },
+        {
+          "path": "tools[].function.description",
+          "type": "string"
+        }
+      ]
+    },
+    "chat_paypal_mcp": {
+      "_comment": "Stricter: tool names pinned to the known MCP surface, so an injected/unknown tool name is a domain violation -> reject + failed-auth event.",
+      "unicode_policy": {
+        "decode_passes": 3,
+        "strip_invisible": true,
+        "ascii_fold": false
+      },
+      "drop_unknown_fields": true,
+      "on_domain_violation": "reject",
+      "allowed_fields": [
+        {
+          "path": "model",
+          "type": "string"
+        },
+        {
+          "path": "messages[].role",
+          "type": "string",
+          "domain": {
+            "enum": [
+              "system",
+              "user",
+              "assistant",
+              "tool"
+            ]
+          }
+        },
+        {
+          "path": "messages[].content",
+          "type": "string"
+        },
+        {
+          "path": "tools[].function.name",
+          "type": "string",
+          "domain": {
+            "enum": [
+              "mint_sandbox_token",
+              "check_with_llm_waf",
+              "create_payment",
+              "verify_transaction"
+            ]
+          }
+        }
+      ]
+    },
+    "embeddings_strict": {
+      "_comment": "Embeddings carry no conversational surface; only model + input survive. Drop (not reject) unknowns here since embeddings have little to violate.",
+      "unicode_policy": {
+        "decode_passes": 2,
+        "strip_invisible": true,
+        "ascii_fold": false
+      },
+      "drop_unknown_fields": true,
+      "on_domain_violation": "drop",
+      "allowed_fields": [
+        {
+          "path": "model",
+          "type": "string"
+        },
+        {
+          "path": "input",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "_stages_comment": "Make the judging model configurable per stage. null/omitted -> scanner_client env default (SAFEAGENTS_SCANNER_MODEL / _URL). Pre can be cheap+fast, post heavier; or disable one entirely.",
+  "stages": {
+    "pre_filter": {
+      "enabled": true,
+      "model": null,
+      "base_url": null,
+      "chunk_budget_tokens": 32768,
+      "timeout": 120
+    },
+    "post_filter": {
+      "enabled": true,
+      "model": null,
+      "base_url": null,
+      "chunk_budget_tokens": 32768,
+      "timeout": 300
+    }
+  },
+  "_schematize_comment": "Out-of-band: project untrusted request text into a declared typed schema (a grammar-constrained decision model) and append to a local JSONL event log. Runs on a worker thread with drop-if-busy backpressure, so it adds zero request latency; skipped work is counted, not hidden. Ships disabled in the example: set enabled=true and name a loaded schematizer model.",
+  "schematize": {
+    "enabled": false,
+    "model": null,
+    "chunk_budget_tokens": 32768,
+    "timeout": 120,
+    "log_path": "~/.safeagents/events/event_fields.jsonl"
+  },
+  "_rollout_comment": "mode=observe means: compute exactly what enforcement WOULD drop/reject, report it in stripping_details.would_drop_fields / would_violate (and still fire failed-auth events), but forward the body BYTE-IDENTICAL to running with no schema at all. Flip a profile to mode=enforce once its would-drop list is clean.",
+  "_queue_comment": "Per-event store (RATS-style UUID per event) + batch-to-event semantics. mode=observe records every event and keeps agent-visible behaviour byte-identical; mode=enforce answers a NEW deep-inspection request with 202 Accepted (+Retry-After) instead of blocking the client to death, forwards a hash-matched resubmission once decided, and drops (403 banned_content_hash) bytes already decided as bannable. Status vocabulary: 202 = accepted/processing (NOT 429; this is not rate limiting), 403 = policy deny, 429 reserved for rate limiting only. zvec (Apache-2.0, in-process, WAL) adds durability + near-duplicate search; the store runs without it and says so in /health. ban_hashes[] pins digests banned by POLICY with no model verdict: ban_on keys off a stochastic judge decision, so identical known-bad bytes can be decided block one run and flag the next; a pinned digest removes the model from that call. profiles[] names which profiles get deep inspection -- empty means none, so enforce mode is inert until you pin them.",
+  "queue": {
+    "enabled": true,
+    "mode": "observe",
+    "path": "~/.safeagents/events/store",
+    "window_s": 300,
+    "max_inflight": 64,
+    "ban_on": [
+      "block"
+    ],
+    "ban_hashes": [],
+    "profiles": [],
+    "similarity_dedupe": false,
+    "embed_model": null
+  },
+  "_judges_comment": "Named, endpoint-agnostic judges: kind (systemone | prompt | guardian) + base_url + model. base_url is LM Studio (http://127.0.0.1:1234) or a llama.cpp server (llama serve, e.g. http://127.0.0.1:8080); the server type is probed, not assumed. 'load' tells models.py how to (re)load the model in LM Studio (decision models need an eval AND physical batch that hold a whole state); models.py --sync-config writes the identifier LM Studio assigned back into 'model'.",
+  "judges": {
+    "lingdt-q4": {"kind": "systemone", "source": "lingdt-fast-q4", "base_url": "auto", "chunk_tokens": 3000, "timeout": 30, "jit_ttl": 900, "jit": {"load_timeout": 600, "paging_factor": 4, "max_timeout": 900}, "_comment": "LingDT-Decision-Fast-1.0 Q4_K_M (localize.json models.lingdt-fast-q4): lingchain stage 1. Served per call: a running endpoint serving the binary over /v1/systemone, else serve.py launches patched llama.cpp (llama.cpp-lingdt) with this TTL."},
+    "lingdt-q8": {"kind": "systemone", "source": "lingdt-fast-q8", "base_url": "auto", "chunk_tokens": 3000, "timeout": 120, "jit_ttl": 600, "jit": {"load_timeout": 900, "paging_factor": 4, "max_timeout": 1800}, "_comment": "The same model at Q8_0, the port's validated quant: lingchain stage 2. MoE experts page to RAM when VRAM is short; timeouts scale with paging_factor."},
+    "lingchain": {"kind": "chain", "mode": "sync", "budget_s": 30, "amend_window_s": 120, "unsure_above": 0.25, "honeytoken_action": "escalate", "stages": [{"judge": "lingdt-q4", "timeout_s": 30, "on_timeout": "degrade"}, {"judge": "lingdt-q8", "timeout_s": 110, "on_timeout": "last_score", "defer": true}], "_comment": "The default decision chain (localize.json default_judge): LingDT Q4_K_M decides unless it is unsure (or a honeytoken matches); then Q8_0 runs deferred and may amend the verdict, as wafchain does with flash -> 27B. Both quants JIT-load and TTL-unload."},
+    "d1": {
+      "kind": "systemone",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "ggml-org/d1-omni-2b",
+      "chunk_tokens": 3000,
+      "timeout": 15,
+      "load": {
+        "match": "d1-omni-2b",
+        "prefer": "ggml-org",
+        "quant": "q8_0",
+        "context": 32768,
+        "batch": 8192
+      }
+    },
+    "lfm3": {
+      "kind": "prompt",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "lfm3-omni-2b@q8_0",
+      "chunk_tokens": 3000,
+      "timeout": 60,
+      "load": {
+        "match": "lfm3-omni-2b",
+        "prefer": "liquidai",
+        "quant": "q8_0",
+        "context": 16384,
+        "batch": 2048,
+        "type": "llm"
+      }
+    },
+    "d1q": {
+      "kind": "systemone",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "d1-omni-2b-paretrix",
+      "chunk_tokens": 3000,
+      "timeout": 15,
+      "load": {
+        "match": "d1-omni-2b-paretrix",
+        "context": 32768,
+        "batch": 8192
+      }
+    },
+    "clairic": {
+      "kind": "prompt",
+      "base_url": "http://127.0.0.1:1234",
+      "model": "clairic-flash@q2_k",
+      "chunk_tokens": 3000,
+      "timeout": 60,
+      "n": 1,
+      "aggregate": "mean",
+      "load": {
+        "match": "clairic-flash",
+        "quant": "q2_k",
+        "context": 16384,
+        "batch": 2048,
+        "type": "llm"
+      }
+    }
+  },
+  "_phases_comment": "payload > regex > normalized > verdict (phase_engine.py): every judge fires on every phase concurrently. observe = eventually consistent IDS (forward, judge after, alert); lockdown = IDP (judge before forwarding, block on any trigger). thresholds come from the BrowseSafe++ conformal run (llmwaf sla, bench/sla_plan.py) at alpha/cells; only calibrated cells may kill the client process (enforcer.py), uncalibrated cells block and alert. The operator stops kills with POST /api/enforcer {\"enabled\": false} on the admin port.",
+  "phases": {
+    "_comment": "Default judge: lingchain (judges.lingchain), two quants of one decision model. LingDT-Decision-Fast Q4_K_M decides each request on the regex view (phases.views); when it is unsure, Q8_0 runs deferred and may amend the verdict. Both are localized with the hf CLI and served on demand on patched llama.cpp (localize.json), so a machine with a runtime but no decision model loaded still has one. Other judges (d1q>clairic, wafchain, clef) are defined below; name them here to use them.",
+    "enabled": true,
+    "judges": [
+      "lingchain"
+    ],
+    "views": [
+      "regex"
+    ],
+    "stage1": 0.5,
+    "thresholds": {},
+    "fail": "open",
+    "kill_on_trigger": true,
+    "kill_in_observe": false,
+    "max_workers": 6,
+    "timeout": 120
+  },
+  "runtimes": {
+    "_comment": "llmwaf start binds every runtime it finds (ai-bom CycloneDX, signed OCSF 5020 on llmwaf-runtimes). poll_s > 0: the proxy re-validates each bound runtime that often by its canonical BOM digest and model list; only drift (changed, new, gone) becomes a new event. 0 = off.",
+    "poll_s": 900,
+    "bom": true
+  },
+  "ocsf": {
+    "_comment": "Every LM output (phase-judge cells, llm-waf decisions, BrowseSafe++ corpus scores) and every SLA state is an OCSF 1.10 event on a record_integrity chain under safeagents\\ocsf (ES256-signed by ocsf\\keys\\attester.key when `cryptography` is available). Set otlp.endpoint (e.g. http://127.0.0.1:4318) to also export them as OTLP/HTTP log records; otlp.classes limits which class_uids go out (6003 LM outputs, 2003 SLA states). See OCSF.md.",
+    "enabled": true,
+    "version": "1.10.0",
+    "dir": "ocsf",
+    "sign": "auto",
+    "otlp": {
+      "endpoint": null,
+      "headers": {},
+      "classes": null
+    }
+  },
+  "_sla_comment": "An SLA for the phase judges: phases.thresholds if set, else sla/current.json (valid only while each judge's kind/weights/quant/prompt is unchanged). `llmwaf score` scores BrowseSafe++ in the SDK's seeded random order, `llmwaf sla` certifies the scored prefix and attests it (OCSF + RATS evidence), `llmwaf verify` appraises it. The proxy can also build it in the background when auto_calibrate is true. See SLA.md and OCSF.md.",
+  "sla": {
+    "dir": "sla",
+    "auto_calibrate": true,
+    "alpha": 0.05,
+    "delta": 0.05,
+    "view": "markdown",
+    "split": "train",
+    "inputs": "regex",
+    "checkpoints": [
+      2000,
+      "auto"
+    ],
+    "confidence": 0.95,
+    "epsilon": 0.03,
+    "use": 0.5,
+    "halfwidth": 0.02,
+    "timeout": 180,
+    "concurrency": {
+      "d1": 4,
+      "d1q": 4,
+      "clairic": 2
+    },
+    "retry_passes": 2,
+    "_retry_comment": "Errored calls (timeouts under GPU contention) are re-queued after the main pass, one at a time per judge, with that judge's timeout doubled each pass up to retry_timeout_max seconds; up to retry_passes passes, while a pass still recovers something. At a tight alpha a benign error counts as a false trigger (conservative view), so the end-of-run error budget line must read ok.",
+    "retry_timeout_max": 600,
+    "_evictable_comment": "Judges whose models a scoring run may unload to make VRAM room for a judge that would otherwise land on the CPU (never a judge of the run, never a phases.judges judge). Empty: nothing is ever unloaded; a judge that does not fit is stepped down to context = its load.batch (decision models score the same), and if it still does not fit it is dropped from the run (exit 5), never scored on the CPU.",
+    "evictable": [],
+    "pacer": {
+      "enabled": true,
+      "active": 1,
+      "gap_s": 0.25,
+      "idle_s": 30,
+      "slow": 2.5,
+      "user_input": true,
+      "nice": "background"
+    }
+  },
+  "gate": {
+    "_comment": "One inference request in flight machine-wide (gate.py): every POST to a chat/completions/responses/embeddings/systemone/messages route, from the proxy, its judges, scoring runs, challenges and tests, takes the one slot; the rest wait by priority (interactive proxy > live out-of-band judging > suite), then arrival, and every event is recorded against the request's ban key. The proxy admits at most max_queue requests (max_queue_per_key identical ones, max_queue_per_host from one non-exempt host) and max_connections connections; beyond, 429 + Retry-After before any inference. dir: shared by every process that should queue together (default ~/.llmwaf/gate; LLMWAF_GATE_DIR overrides).",
+    "enabled": true,
+    "max_inflight": 1,
+    "max_queue": 32,
+    "max_queue_per_key": 2,
+    "max_queue_per_host": 8,
+    "max_connections": 64,
+    "retry_after_s": 2,
+    "dir": null
+  },
+  "bans": {
+    "_comment": "Bans keyed by (hash of the underlying host, hash of the request's parameters) (banlist.py). Host: the TCP peer (X-Forwarded-For only from trusted_proxies) and the host of a declared X-Llmwaf-Source-URI (opt-in, per request), canonicalized (every IP spelling, IDNA, no port/userinfo). Params: one SHA-256 over a length-prefixed concatenation of the canonical content-bearing body fields, without sampling/transport knobs (temperature, seed, top_p, n, max_tokens, stream, model, ...), so a banned request cannot be re-rolled with another seed. A block verdict bans its key (enforced per `enforce`: lockdown | always | never) AND bans the host that sent it outright for host_tiers_s[offense-1]: 15 min, then 1 h, then 1 day for every later offense within offense_memory_days; verdicts landing while the host is already banned are one offense. flood_sheds sheds within flood_window_s ban a host for flood_ttl_s. Offense, flood, config (hosts, uris) and operator bans hold in every posture, observe included. Exempt subjects (loopback: every local agent) are never banned host-wide automatically. `llmwaf bans` lists them with their queue history.",
+    "enabled": true,
+    "path": null,
+    "enforce": "lockdown",
+    "trusted_proxies": [],
+    "exempt": [
+      "loopback"
+    ],
+    "host_tiers_s": [
+      900,
+      3600,
+      86400
+    ],
+    "offense_memory_days": 30,
+    "flood_sheds": 20,
+    "flood_window_s": 60,
+    "flood_ttl_s": 600,
+    "judge_ttl_s": null,
+    "hosts": [],
+    "uris": [],
+    "ignore_params": []
+  }
+}
