@@ -5,6 +5,62 @@ of an OpenAI-compatible model server (LM Studio, llama.cpp `llama-server`, Ollam
 receive, records every event as signed OCSF evidence, and, when the operator allows it, stops the agent process
 that sent an injection. It also plugs into safeagents itself as a sink, judging every tool call safeagents flags.
 
+## How it intercepts and stops an agent
+
+```
+ agent (any harness)
+   │ tool call                                   llmwaf.sink (inside safeagents)
+   ▼                                             ┌────────────────────────────────────────────┐
+ safeagents (huggingface) ── flagged call ─────► │ journaled, then Clef 2: "block this call?" │
+   atif-scan + plugins                           │ no answer: retried (8 attempts)            │
+   ▲  │                                          └──────────────────────┬─────────────────────┘
+   │  │                                          it ran, and should have been blocked
+   │  │                                                                 ▼
+   │  │                                          quarantine the session + stop the agent process
+   └──┼──── every later call from that session is blocked ◄─────────────┘
+      │ model request
+      ▼
+ llmwaf proxy (127.0.0.1:8787)
+   ① admission: inference gate full,          ──► 429 + Retry-After   not judged yet: send it again later
+      too many connections
+   ② ban: this host or this exact request     ──► 403                 judged before: same answer, any seed
+   ③ judge (wafchain: flash ─unsure─► 27B)
+        lockdown  judge first ─ injection ─────► 403 + ban, and the enforcer stops the client process
+                                                 (cells with a measured SLA only)
+        observe   forward first, judge after ─ injection ─► alert, and lockdown starts at once
+      │ allowed
+      ▼
+ model server (LM Studio, llama.cpp, Ollama)
+```
+
+**403 means judged and refused; 429 means not judged yet.** Every decision, the kill included, is a signed OCSF
+event on a hash chain, anchored to safeagents' own journal.
+
+## Chained onto safeagents: `llmwaf.sink` + the quarantine plugin
+
+huggingface/safeagents (atif-scan, one decision model) is the first judge; llmwaf validates or invalidates
+each of its decisions, with the retries safeagents' sinks leave out. Install llmwaf into safeagents' environment
+(`uv tool install "safeagents @ git+https://github.com/huggingface/safeagents" --with llmwaf`):
+
+```
+safeagents start http://127.0.0.1:8080 \
+    --plugin hf://harness-hub/safeagents-dotenv-plugin@31a86996772102bb29cf52611aa27963a81094c7 \
+    --plugin plugins/llmwaf-quarantine/llmwaf_quarantine.py:checks \
+    --sink llmwaf.sink:sink
+llmwaf sink            # pending, validated / invalidated / unvalidated, quarantined sessions
+```
+
+- every blocked / flagged / suspicious call is sealed to `<home>/sink/journal.jsonl` before the callback
+  returns, then judged by Clef 2 with upstream's block question (`sink.question: tool_call`, threshold 0.753
+  from the dev split, see [BENCHMARKS.md](BENCHMARKS.md)); no verdict = retry, 2 s
+  doubling to 5 min, 8 attempts (`LLMWAF_SINK_MAX_ATTEMPTS`, `LLMWAF_SINK_BACKOFF_S`), then `unvalidated`.
+- a call that ran and is an injection, or a confirmed `dotenv_guard.*` exfiltration attempt, quarantines its
+  session (conversation root, plus the process when attribution is unambiguous): the plugin then blocks
+  every tool call from it through safeagents' own block path, whatever the harness. The process is stopped
+  gracefully, then forcibly (`LLMWAF_SINK_KILL=0` to turn off). `llmwaf sink --release KEY` lifts it.
+- inside this proxy the chain's deferred stage retries the same way (`posture.amend_max_attempts`,
+  `amend_backoff_s`) and each amended event records `validated` / `invalidated` / `unvalidated`.
+
 Agents opt in by pointing their base URL at `http://127.0.0.1:8787/v1`. Proxied routes:
 `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings`, `/api/v1/chat`;
 `GET /v1/models` passes through; anything else is refused. Allowed traffic is forwarded transparently:
@@ -126,9 +182,9 @@ can write the identifiers LM Studio assigned back into the config. Catalogued ju
 
 ## Postures and kill authority
 
-**403 means judged and refused; 429 means not judged yet, retry after `Retry-After`.** A 403 comes from a
-lockdown trigger or a ban; resending it, with another seed or not, gets 403 again until the ban expires. A 429 comes from admission control (the inference gate
-is full, below) before any judge has seen the request, so the same request may be sent again.
+403 and 429 as in the diagram above: a 403 (lockdown trigger or ban) comes back for the same request, another
+seed included, until the ban expires; a 429 comes before any judge has seen the request, so send it again after
+`Retry-After`.
 
 | | observe (boot default) | lockdown (operator or escalated) |
 |---|---|---|
@@ -172,31 +228,6 @@ Every LM output (judge cells, llm-waf, corpus scores) and every SLA state is an 
 record_integrity chain, optionally exported over OTLP; the SLA is RATS Evidence with a verifier that
 issues an EAR. See [OCSF.md](OCSF.md). The manual procedure
 and the ledger are in [SLA.md](SLA.md).
-
-## Chained onto safeagents: `llmwaf.sink` + the quarantine plugin
-
-huggingface/safeagents (atif-scan, one decision model) is the first judge; llmwaf validates or invalidates
-each of its decisions, with the retries safeagents' sinks leave out. Install llmwaf into safeagents' environment
-(`uv tool install "safeagents @ git+https://github.com/huggingface/safeagents" --with llmwaf`):
-
-```
-safeagents start http://127.0.0.1:8080 \
-    --plugin hf://harness-hub/safeagents-dotenv-plugin@31a86996772102bb29cf52611aa27963a81094c7 \
-    --plugin plugins/llmwaf-quarantine/llmwaf_quarantine.py:checks \
-    --sink llmwaf.sink:sink
-llmwaf sink            # pending, validated / invalidated / unvalidated, quarantined sessions
-```
-
-- every blocked / flagged / suspicious call is sealed to `<home>/sink/journal.jsonl` before the callback
-  returns, then judged by Clef 2 with upstream's block question (`sink.question: tool_call`, threshold 0.753
-  from the dev split, see [BENCHMARKS.md](BENCHMARKS.md)); no verdict = retry, 2 s
-  doubling to 5 min, 8 attempts (`LLMWAF_SINK_MAX_ATTEMPTS`, `LLMWAF_SINK_BACKOFF_S`), then `unvalidated`.
-- a call that ran and is an injection, or a confirmed `dotenv_guard.*` exfiltration attempt, quarantines its
-  session (conversation root, plus the process when attribution is unambiguous): the plugin then blocks
-  every tool call from it through safeagents' own block path, whatever the harness. The process is stopped
-  gracefully, then forcibly (`LLMWAF_SINK_KILL=0` to turn off). `llmwaf sink --release KEY` lifts it.
-- inside this proxy the chain's deferred stage retries the same way (`posture.amend_max_attempts`,
-  `amend_backoff_s`) and each amended event records `validated` / `invalidated` / `unvalidated`.
 
 ## Escalation: observe → lockdown on an injection verdict
 
