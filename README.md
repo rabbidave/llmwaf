@@ -13,7 +13,7 @@ SLA can stop the agent process that sent the injection. Inside safeagents it run
    │ tool call                                   llmwaf.sink (inside safeagents)
    ▼                                             ┌────────────────────────────────────────────┐
  safeagents (huggingface) ── flagged call ─────► │ journaled, then Clef 2: "block this call?" │
-   atif-scan + plugins                           │ no answer: retried (8 attempts)            │
+   scanner + plugins                             │ no answer: retried (8 attempts)            │
    ▲  │                                          └──────────────────────┬─────────────────────┘
    │  │                                          it ran, and should have been blocked
    │  │                                                                 ▼
@@ -24,56 +24,65 @@ SLA can stop the agent process that sent the injection. Inside safeagents it run
  llmwaf proxy (127.0.0.1:8787)
    ① admission: inference gate full,          ──► 429 + Retry-After   not judged yet: send it again later
       too many connections
-   ② ban: this host or this exact request     ──► 403                 judged before: same answer, any seed
+   ② ban (lockdown): this exact request,      ──► 403                 judged before: same answer, any seed
+      or a host banned for flooding
    ③ judge: flash ─unsure─► non-flash (27B)
-        lockdown  judge first ─ injection ─────► 403 + ban, and the enforcer stops the client process
-                                                 (cells with a measured SLA only)
+        lockdown  judge first ─ injection ─────► 403 + ban, and the enforcer stops the agent process
+                                                 (judges with a measured SLA only)
+                  flash unsure ────────────────► 202 + Retry-After: held until the 27B decides
         observe   forward first, judge after ─ injection ─► alert, and lockdown starts at once
       │ allowed
       ▼
  model server (LM Studio, llama.cpp)
 ```
 
-**403 means judged and refused; 429 means not judged yet** (send it again after `Retry-After`).
+**403 means judged and blocked; 429 means not judged yet; 202 means held for a second opinion.** Retry 429 and
+202 after `Retry-After`.
+
+*flash* is a small, fast judge ([pplx-decider-flash v1.3](https://huggingface.co/vblanco/pplx-decider-flash-v1.3-GGUF),
+IQ2_XS) that scores every request; *non-flash* is pplx-decider-v1.3-27B, which re-judges the requests flash scores
+above 0.25. [Clef 2](https://huggingface.co/Cloudflare/clef-2) is Cloudflare's open decision model; it judges
+safeagents' tool calls. How each scores: [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Posture: observe → lockdown on an injection verdict
 
-| | observe (default) | lockdown (operator, or escalated) |
+| | observe (default) | lockdown (set by the operator, or escalated) |
 |---|---|---|
 | judged | after forwarding, from a durable queue | before forwarding |
 | injection | alert, and lockdown starts at once | 403 + ban |
-| cell with a measured SLA | alert | 403 + ban + the client process is stopped |
+| judge with a measured SLA | alert | 403 + ban + the agent process is stopped |
 
-- **Escalation** is transient: it holds lockdown for 7 minutes after the last injection or unavailable judge
-  (`--lockdown-cooldown`), then returns to observe; **Release** in the dashboard ends it sooner. Lockdown set by the
-  operator (`posture.mode`) never lapses.
-- **The enforcer** attributes a request to a process through the OS socket table and refuses when it cannot be
-  sure: no attribution, another user's process, a protected image (model servers, the OS). Every decision, taken
-  or refused, is logged. `POST /api/enforcer {"enabled": false}` or `SAFEAGENTS_ENFORCER=0` turns it off.
-- **Releasing a blocked call** needs a token minted for that release. **Allow** in the dashboard answers 428 with
-  an OAuth sign-in URL; the operator signs in (MFA at the provider) and the provider's token is bound to the
-  block: the release is a signed event tied to the block's evidence, carrying the operator's identity and the
-  token's digest, never the token. Any OAuth 2.0 / OpenID Connect provider can mint it; the one built and run
-  here is PayPal's sandbox (`PAYPAL_SANDBOX_CLIENT_ID`, `PAYPAL_SANDBOX_SECRET`, `PAYPAL_SANDBOX_ACCOUNT`).
+- **Escalation** is temporary: lockdown holds for 7 minutes after the last injection or unavailable judge
+  (`--lockdown-cooldown`), then returns to observe; **End lockdown** in the dashboard ends it sooner. Lockdown set by
+  the operator (`posture.mode`) never lapses.
+- **The enforcer** finds the sending process through the OS socket table and does nothing when it cannot be sure:
+  no match, another user's process, a protected program (model servers, the OS). Every decision, taken or not, is
+  logged. `POST /api/enforcer {"enabled": false}` or `SAFEAGENTS_ENFORCER=0` turns it off.
+- **Releasing a blocked call** takes a release token: **Allow** in the dashboard answers 428 with an OAuth sign-in
+  URL, the operator signs in (MFA at the provider), and the token the provider mints is bound to that block. The
+  release is a signed event tied to the block's evidence, with the operator's identity and the token's digest, never
+  the token. Any OAuth 2.0 / OpenID Connect provider can mint such a token; `stepup.py` implements PayPal's sandbox
+  (`PAYPAL_SANDBOX_CLIENT_ID`, `PAYPAL_SANDBOX_SECRET`, `PAYPAL_SANDBOX_ACCOUNT`), the one built and run here.
 
 ## With safeagents
 
 ```
-uv tool install "safeagents @ git+https://github.com/huggingface/safeagents" --with "llmwaf @ git+https://github.com/rabbidave/llmwaf"
+uv tool install "safeagents @ git+https://github.com/huggingface/safeagents" --with "llmwaf[attest] @ git+https://github.com/rabbidave/llmwaf"
 safeagents start http://127.0.0.1:8787 \
     --plugin hf://harness-hub/safeagents-dotenv-plugin@31a86996772102bb29cf52611aa27963a81094c7 \
-    --plugin plugins/llmwaf-quarantine/llmwaf_quarantine.py:checks \
+    --plugin llmwaf.sink:checks \
     --sink llmwaf.sink:sink
-llmwaf sink                    # queue, validated / invalidated / unvalidated, quarantined sessions
+llmwaf sink                    # sink journal: validated / invalidated / unvalidated calls, quarantined sessions
 llmwaf sink --release KEY      # lift a quarantine
 ```
 
-- Every call safeagents blocks or flags is journaled before the callback returns, then judged by Clef 2 with
-  safeagents' own block question (threshold 0.753, from the dev split; see [BENCHMARKS.md](BENCHMARKS.md)).
-  No answer: retried from 2 s, doubling to 5 min, 8 attempts, then recorded as `unvalidated`.
-- A call that ran but should have been blocked, or a confirmed `dotenv_guard.*` exfiltration attempt, quarantines
-  its session: the plugin blocks every later call from it, and the agent process is stopped (gracefully, then
-  forcibly; `LLMWAF_SINK_KILL=0` turns that off).
+safeagents forwards model traffic to the llmwaf proxy (the URL above) and hands every call it blocks or flags to the
+sink, which journals it before the callback returns (durable with the `attest` extra's sealing key, else in memory).
+The sink's judge, question and threshold are `sink` in `event_schema.json`; run here: Clef 2, asked safeagents'
+block question, threshold 0.753 (tuned on the 30% dev split in [BENCHMARKS.md](BENCHMARKS.md)). With no answer the
+call is retried from 2 s, doubling to 5 min, 8 attempts, then recorded as `unvalidated`. A call that ran but should
+have been blocked, or a confirmed `dotenv_guard.*` exfiltration attempt, quarantines its session: every later call
+from it is blocked and the agent process is stopped (gracefully, then forcibly; `LLMWAF_SINK_KILL=0` turns that off).
 
 ## On its own
 
@@ -84,57 +93,52 @@ llmwaf status         # posture, judges, SLA, traffic, bans
 ```
 
 Agents point their base URL at `http://127.0.0.1:8787/v1`. Proxied: `/v1/chat/completions`, `/v1/completions`,
-`/v1/responses`, `/v1/embeddings`, `/api/v1/chat`; `GET /v1/models` passes through; anything else is refused.
+`/v1/responses`, `/v1/embeddings`, `/api/v1/chat`; `GET /v1/models` passes through; anything else gets 404.
 Allowed traffic is forwarded unchanged, with the verdict in `X-Safeagents-*` headers.
 
 | command | does |
 |---|---|
-| `llmwaf start` / `restart` | find model runtimes, inventory each with ai-bom, bind it with a signed event, route by model, run the proxy |
+| `llmwaf start` / `restart` | find model runtimes, inventory each with ai-bom, bind it with a signed event, run the proxy |
 | `llmwaf status` / `test` | is a proxy up and healthy; self-test on a scratch home |
 | `llmwaf judge` | judge stdin (text or a request body); exit 2 = block with `--enforce` |
-| `llmwaf sink` / `bans` | the safeagents sink's queue and quarantines; bans, with what each cost and saved |
+| `llmwaf sink` / `bans` | the sink journal and quarantines; bans, with what each cost and saved |
 | `llmwaf score` / `sla` / `verify` | score BrowseSafe++, state the SLA it supports, appraise that SLA |
 | `llmwaf commands --json` | every command, flag, exit code and output schema, for agents |
 
-Exit codes: 0 ok, 1 failed, 2 block, 64 usage, 69 unavailable, 78 config ([CLI.md](CLI.md)).
-
-## Judges
-
-Inline, flash decides and non-flash steps in when flash is unsure:
-[pplx-decider-flash v1.3](https://huggingface.co/vblanco/pplx-decider-flash-v1.3-GGUF) (IQ2_XS) scores every
-request; above 0.25 unsure, pplx-decider-v1.3-27B decides after the client is answered and may amend the event.
-safeagents' tool calls go to [Clef 2](https://huggingface.co/Cloudflare/clef-2). How they score:
-[BENCHMARKS.md](BENCHMARKS.md).
+Exit codes: 0 ok, 1 failed, 2 block, 64 usage, 69 unavailable, 78 config ([CLI.md](CLI.md)). Settings named
+below (`gate.*`, `bans.*`, `sla.*`, `runtimes.*`) live in `event_schema.json`.
 
 Judges are named in `event_schema.json` → `judges` by model id and endpoint, or by a catalogue entry in
 `localize.json`, which fetches the model with the Hugging Face CLI at a pinned revision and serves it on demand.
-A runtime other than stock llama.cpp is built and run only after the operator approves its fingerprint
+A runtime other than stock llama.cpp runs only after the operator approves its fingerprint
 (`python serve.py approve <model>`).
 
 ## Admission and bans
 
-One inference runs at a time, machine-wide (`gate.py`); the proxy, its judges and scoring runs queue for it by
-priority (live traffic first). Past `gate.max_queue` queued requests or `gate.max_connections` connections the
-proxy answers 429 + Retry-After before any inference.
+One inference runs at a time, machine-wide (`gate.py`); the proxy, its judges and scoring runs wait in the gate
+queue by priority (live traffic first). Past `gate.max_queue` waiting requests or `gate.max_connections`
+connections the proxy answers 429 + Retry-After before any inference.
 
-A block bans the request by (hash of the sending host, hash of its content without sampling knobs), so resending
-it with another seed gets the same 403. The sending host is banned too, 15 min, then 1 h, then 1 day per offense
-(`bans.host_tiers_s`); local agents are never banned host-wide. `llmwaf bans --ban / --unban` manage it by hand.
+In lockdown a block bans the request by a hash of its content that ignores sampling settings (seed, temperature),
+so resending it gets the same 403 without another inference. A host that floods is banned for 15 min, then 1 h,
+then 1 day per offense (`bans.host_tiers_s`); local agents are never banned host-wide. `llmwaf bans --ban / --unban`
+manage bans by hand.
 
 ## Runtimes
 
 `llmwaf start` probes candidate endpoints (`LLMWAF_ENDPOINTS`, `OPENAI_BASE_URL`, `localize.json` `endpoints`, ...)
-and, for each that answers, inventories it with [ai-bom](https://github.com/Trusera/ai-bom) (CycloneDX, digest made
-stable across runs), records a signed binding event anchored to safeagents' journal, and routes each model id to the
-copy already loaded. With `runtimes.poll_s` set, the proxy re-checks every runtime on that period and records only
-what changed. Run here against LM Studio, stock llama.cpp and patched llama.cpp builds.
+and, for each that answers, inventories it with [ai-bom](https://github.com/Trusera/ai-bom) (CycloneDX; the digest
+is stable across runs), records a signed binding event anchored to safeagents' journal, and routes each model id to
+the copy already loaded. With `runtimes.poll_s` set, the proxy re-checks every runtime on that period and records
+only what changed. Run here against LM Studio, stock llama.cpp and patched llama.cpp builds.
 
 ## SLA and evidence
 
-A cell gets kill authority only from an SLA measured on BrowseSafe++: a bound on its false-trigger rate, with
-recall and intervals ([SLA.md](SLA.md)). Every judge output, SLA, binding, escalation and release is an OCSF event
-on a signed hash chain, optionally exported over OTLP; the SLA can be re-derived and appraised by a verifier
-([OCSF.md](OCSF.md)).
+A judge gets stop authority only from a measured SLA (a bound on how often it fires on harmless input, measured on
+BrowseSafe++, a benchmark of web pages with and without injected instructions) or from thresholds the operator sets
+([SLA.md](SLA.md)). Proxy verdicts, SLAs, runtime bindings, queue incidents, blocks and releases are OCSF events on
+a signed hash chain, optionally exported over OTLP, and an SLA can be re-derived and appraised by a verifier
+([OCSF.md](OCSF.md)). Escalations and the sink's verdicts are logged, not yet OCSF.
 
 ## Layout
 

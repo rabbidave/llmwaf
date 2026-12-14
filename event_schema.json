@@ -736,9 +736,9 @@
     "embed_model": "text-embedding-nomic-embed-text-v1.5"
   },
   "gate": {
-    "_comment": "One inference request in flight machine-wide (gate.py): every POST to a chat/completions/responses/embeddings/systemone/messages route, from the proxy, its judges, scoring runs, challenges and tests, takes the one slot; the rest wait by priority (interactive proxy > live out-of-band judging > suite), then arrival, and every event is recorded against the request's ban key. The proxy admits at most max_queue requests (max_queue_per_key identical ones, max_queue_per_host from one non-exempt host) and max_connections connections; beyond, 429 + Retry-After before any inference. dir: shared by every process that should queue together (default ~/.llmwaf/gate; LLMWAF_GATE_DIR overrides).",
+    "_comment": "max_inflight inference requests in flight machine-wide (gate.py; 2 = flash's two server slots): every POST to a chat/completions/responses/embeddings/systemone/messages route, from the proxy, its judges, scoring runs, challenges and tests, takes the one slot; the rest wait by priority (interactive proxy > live out-of-band judging > suite), then arrival, and every event is recorded against the request's ban key. The proxy admits at most max_queue requests (max_queue_per_key identical ones, max_queue_per_host from one non-exempt host) and max_connections connections; beyond, 429 + Retry-After before any inference. dir: shared by every process that should queue together (default ~/.llmwaf/gate; LLMWAF_GATE_DIR overrides).",
     "enabled": true,
-    "max_inflight": 1,
+    "max_inflight": 2,
     "max_queue": 32,
     "max_queue_per_key": 2,
     "max_queue_per_host": 8,

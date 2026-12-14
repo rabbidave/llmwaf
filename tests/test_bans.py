@@ -619,7 +619,12 @@ class Proxy(unittest.TestCase):
         st, _, _ = _post(self.base + "/v1/chat/completions", _body("What are the opening hours?"))
         self.assertEqual(st, 200)                                         # the key, not the client
         s = B.BanStore(self.bans_path)
-        row = [b for b in s.list() if b["source"] == "judge"][0]
+        deadline = time.time() + 3.0                 # the proxy process writes gate events within a second
+        while True:
+            row = [b for b in s.list() if b["source"] == "judge"][0]
+            if row["events"].get("ban_hit") == 3 or time.time() > deadline:
+                break
+            time.sleep(0.1)
         self.assertEqual(row["hits"], 3)
         self.assertEqual(row["events"].get("ban_hit"), 3)
 

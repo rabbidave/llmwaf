@@ -1045,7 +1045,8 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
         vault = SafeAgentsHandler._vault
         return {"enabled": bool(self._attachments_cfg().get("enabled", True)),
                 "block_on_malware": self._attachments_cfg().get("block_on_malware"),
-                "amsi": {"available": bool(amsi and amsi.available), "error": getattr(amsi, "error", None)},
+                "amsi": {"available": bool(amsi and amsi.available), "detecting": getattr(amsi, "detecting", None),
+                         "error": getattr(amsi, "error", None)},
                 "yara": {"available": bool(yara_s and yara_s.available), "error": getattr(yara_s, "error", None)},
                 "vault": vault.stats() if vault else None}
 

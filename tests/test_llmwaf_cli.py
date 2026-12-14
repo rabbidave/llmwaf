@@ -287,6 +287,24 @@ class TestChainAcrossProcesses(unittest.TestCase):
             )
         self.assertNotIn("prev_event", evs[0]["attestation_list"][0])
 
+    def test_a_stale_head_cache_does_not_fork_the_chain(self):
+        # a writer stopped after appending its event but before updating the head cache
+        sys.path.insert(0, SA)
+        import ocsf_emit as o
+        d = tempfile.mkdtemp(prefix="stale-")
+        em = o.Emitter(o.config({"ocsf": {"enabled": True, "dir": d, "sign": "none"}}), d)
+        kw = dict(chain="c", log_name="t", judge="d1", model="m", base_url=None, ident=None, operation="op",
+                  result={"score": 0.5}, start_ms=1, end_ms=2)
+        o.lm_output(em, **kw)
+        stale = open(os.path.join(d, "c.head.json"), encoding="utf-8").read()
+        o.lm_output(em, **kw)
+        with open(os.path.join(d, "c.head.json"), "w", encoding="utf-8") as f:
+            f.write(stale)                                    # cache now one event behind the log
+        o.lm_output(o.Emitter(o.config({"ocsf": {"enabled": True, "dir": d, "sign": "none"}}), d), **kw)
+        evs = [json.loads(x) for x in open(os.path.join(d, "c.jsonl"))]
+        self.assertEqual(evs[2]["attestation_list"][0]["prev_event"]["fingerprint"]["value"],
+                         evs[1]["attestation_list"][0]["fingerprint"]["value"])
+
 
 class TestQuantVariantsCoexist(unittest.TestCase):
     def test_loading_one_judge_never_evicts_its_quantized_sibling(self):

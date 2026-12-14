@@ -391,11 +391,33 @@ class Emitter:
                 self.heads[chain] = None
         return self.heads[chain]
 
+    def _log_tail(self, chain: str) -> Optional[Dict[str, Any]]:
+        """The head as the log itself records it: its last complete line. The log is the source of truth; the
+        head file is a cache that can lag it (a writer stopped between appending and updating the cache)."""
+        path = os.path.join(self.dir, "%s.jsonl" % chain)
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - (1 << 20)))         # the last MiB holds the last event
+                lines = [x for x in f.read().split(b"\n") if x.strip()]
+        except OSError:
+            return None
+        for raw in reversed(lines):
+            try:
+                ev = json.loads(raw.decode("utf-8"))
+                att = ev["attestation_list"][0]
+                return {"uid": ev["metadata"]["uid"], "type_uid": ev["type_uid"],
+                        "fingerprint": att["fingerprint"]["value"], "chain_uid": chain, "time": ev.get("time")}
+            except (ValueError, KeyError, IndexError, TypeError, UnicodeDecodeError):
+                continue                             # a torn last line: the one before it is the head
+        return None
+
     def emit(self, event: Dict[str, Any], chain: str) -> Dict[str, Any]:
         """Chain, fingerprint, sign, append to <dir>/<chain>.jsonl, queue for OTLP. Returns the sealed event."""
         with self.lock, _FileLock(self._head_path(chain) + ".lock"):
             self.heads.pop(chain, None)              # another process may have extended the chain
-            prev = self.head(chain)
+            prev = self._log_tail(chain) or self.head(chain)
             att: Dict[str, Any] = {"uid": uuid.uuid4().hex, "chain_uid": chain, "authority_uid": self.authority}
             if prev:
                 att["prev_event"] = {"uid": prev["uid"], "type_uid": prev["type_uid"],

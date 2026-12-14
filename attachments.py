@@ -243,6 +243,7 @@ class Amsi:
 
     def __init__(self, app_name: str = "safeagents"):
         self.available = False
+        self.detecting = None        # does the registered provider actually flag the EICAR test string?
         self.error = None
         self._lock = threading.Lock()
         if sys.platform != "win32":
@@ -264,6 +265,10 @@ class Amsi:
                 self.error = "AmsiInitialize HRESULT 0x%08x" % (hr & 0xFFFFFFFF)
                 return
             self.available = True
+            # A registered provider is not a working one (real-time protection off, or a provider that only
+            # scans scripts): self-test with EICAR, assembled in memory, and report what it does.
+            probe = "".join(["X5O!P%@AP[4\\PZX54(P^)7CC)7}$", "EICAR-STANDARD-", "ANTIVIRUS-TEST-FILE!$H+H*"])
+            self.detecting = bool(self.scan(probe.encode(), name="llmwaf-amsi-selftest").get("malware"))
         except Exception as exc:  # noqa: BLE001
             self.error = "%s: %s" % (type(exc).__name__, exc)
 

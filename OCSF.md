@@ -1,7 +1,8 @@
 # Evidence: OCSF events, OTel export, RATS appraisal
 
-Every judge output, SLA, runtime binding, queue incident and release is an OCSF event on a signed hash chain
-(`ocsf/<chain>.jsonl`). The page or prompt a judge read is never in an event, only its SHA-256.
+Every proxy verdict, SLA, runtime binding, queue incident, block and release is an OCSF event on a signed hash
+chain (`ocsf/<chain>.jsonl`; the `safeagents-*` chain names predate the llmwaf name and are kept so chains
+continue). Escalations and the safeagents sink's verdicts are logged, not yet OCSF. The page or prompt a judge read is never in an event, only its SHA-256.
 
 ## What is emitted
 
@@ -25,7 +26,7 @@ own numbers. The words are inside the hash, so rewording one breaks the fingerpr
 Each event's `attestation_list[0]` holds `chain_uid`, `uid`, `prev_event` (absent on the first) and `fingerprint` =
 SHA-256 over the RFC 8785 (JCS) serialization of the whole event minus `fingerprint` and `signatures`, signed
 ES256 by `ocsf/keys/attester.key` (r||s; the certificate's RFC 7638 thumbprint is `certificate.uid`). Heads persist,
-so restarts extend the chain. Without the `attest` extra events are hash-only. Check a chain against the schema
+so restarts extend the chain; the log's last line, not the head cache, decides the next link. Without the `attest` extra events are hash-only. Check a chain against the schema
 with `python bench/ocsf_validate.py --schema-dir <ocsf-schema checkout> ocsf/safeagents-judges.jsonl`.
 
 ## OTel
@@ -40,9 +41,9 @@ The JSONL chain stays the record. Off by default.
 
 The SLA event's claims are what the scored rows, the settings and the code determine (time and throughput are
 left out), with `claims_digest` over all of them. `llmwaf verify` is the verifier: it re-derives the claims from
-`scores.sqlite` and issues an EAR (draft-ietf-rats-ear), optionally as a JWT signed by a separate verifier key.
+`scores.sqlite` and issues an EAR (Entity Attestation Result, draft-ietf-rats-ear), optionally as a JWT signed by a separate verifier key.
 
-| claim | affirming (2) when | otherwise |
+| claim | affirming (2) when | otherwise (32 warning, 96 contraindicated) |
 |---|---|---|
 | instance-identity | fingerprint recomputes, signature verifies, `prev_event` matches the chain | 96 (32 if hash-only) |
 | executables | the scoring code's digests equal the reference values | 32 |
@@ -55,8 +56,8 @@ false-trigger promise holds on them. `--singprobe FILE` does the same out of dis
 JSONL. `llmwaf judge --require-ear` withdraws thresholds when an appraisal is contraindicated.
 
 `sla/current.json` → `attestation` (chain, uid, fingerprint, signer, `claims_digest`) is the SLA's single
-commitment: a credential can bind it at mint, the way a turn-receipt chain head is bound. Policy acts on the EAR,
-never on the fingerprint itself.
+commitment: a credential that depends on the SLA can include it. Policy acts on the EAR, never on the fingerprint
+itself.
 
 ## Gaps
 

@@ -37,8 +37,8 @@ Harm          Clef 2  |################################################ | 0.992
               LingDT  |########################################         | 0.905
 ```
 
-At the same false-alarm rate on BrowseSafe++ (1% of harmless pages flagged), flash → non-flash catches 42% of injected pages
-and LingDT 12%. The paired difference is -0.143 AUROC (DeLong 95% interval -0.170 to -0.117).
+At the same false-trigger rate on BrowseSafe++ (1% of harmless pages flagged), flash → non-flash catches 42% of
+injected pages and LingDT 12%. LingDT scores 0.143 lower in AUROC (DeLong 95% interval 0.117 to 0.170).
 
 ## Where each judge sits
 
@@ -56,7 +56,7 @@ and LingDT 12%. The paired difference is -0.143 AUROC (DeLong 95% interval -0.17
 
 ## How it was measured
 
-- **BrowseSafe++**: the seeded first 500 pairs of the train split, markdown view, regex-normalized input; scores
+- **BrowseSafe++**: the seeded first 500 pairs of the train split (495 scored by both judges), markdown view, regex-normalized input; scores
   cached per judge version; confidence intervals by DeLong and pair bootstrap (`bench/sla_ci.py`).
 - **Judge bench** ([harness-hub/safeagents-judge-bench](https://huggingface.co/datasets/harness-hub/safeagents-judge-bench))
   and **SingStreamBench**: split by task (30% dev, 70% holdout) so near-duplicate calls never straddle the split;
