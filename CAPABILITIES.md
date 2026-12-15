@@ -11,6 +11,48 @@ This file states each capability as invariants. `tests/test_invariants.py` check
 Hypothesis over all inputs; a failure comes with a minimal counterexample. The formal lines are the statements
 to prove later, for example in Lean.
 
+## The request path
+
+One request in lockdown, numbered in order. The labels are the invariants below that each step must keep. In
+observe the request is forwarded first and judged afterwards.
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Georgia, serif", "fontSize": "14px", "primaryColor": "#ffffff", "primaryBorderColor": "#cccccc", "primaryTextColor": "#222222", "actorBkg": "#ffffff", "actorBorder": "#cccccc", "actorTextColor": "#222222", "actorLineColor": "#dddddd", "signalColor": "#555555", "signalTextColor": "#222222", "lineColor": "#555555", "noteBkgColor": "#ffffff", "noteBorderColor": "#ffffff", "noteTextColor": "#555555", "labelBoxBkgColor": "#ffffff", "labelBoxBorderColor": "#dddddd", "labelTextColor": "#555555", "loopTextColor": "#555555", "sequenceNumberColor": "#ffffff"}, "sequence": {"mirrorActors": false, "showSequenceNumbers": true, "actorMargin": 36, "messageMargin": 24, "noteMargin": 6, "noteAlign": "left"}}}%%
+sequenceDiagram
+    autonumber
+    participant C as client
+    participant P as llmwaf
+    participant W as regex layer
+    participant V as judge view
+    participant F as flash
+    participant U as runtime
+    C->>P: POST /v1/chat/completions, JSON body
+    alt banned
+        P-->>C: 403 banned
+    else gate full
+        P-->>C: 429 busy, Retry-After
+    end
+    P->>W: scan the body and the text a model reads
+    Note right of W: tag text decoded before invisibles go (S8)<br/>escaped text caught in the parsed copy (S9)<br/>5 or more invisibles deleted, alert (S7)
+    P->>V: parse JSON, keep what a model reads
+    Note right of V: regex view, read by the phase judges<br/>strip invisibles, collapse spaces (S2, S4)
+    Note right of V: normalized view, read by the stage judge<br/>in this order<br/>1 decode and label tag text (S6)<br/>2 percent and entity decode to a fixed point<br/>3 strip invisibles (S3)<br/>4 fold look-alikes inside Latin words only (S5)<br/>5 decode base64 and hex, strip and label it (S3)
+    loop every chunk of the view (P3)
+        P->>F: POST /v1/systemone, state and questions
+        F-->>P: probabilities
+    end
+    Note right of P: score is the worst answer (P1, P2)<br/>an error is never allow (P4)
+    alt lockdown, injection
+        P-->>C: 403 blocked
+    else lockdown, unsure
+        P-->>C: 202 held while the next stage decides
+    else allowed, or observe (judged after forwarding)
+        P->>U: forward the request
+        U-->>P: completion
+        P-->>C: 200
+    end
+```
+
 ## What the judge reads (views)
 
 | view | function | removes | adds | read by |
@@ -23,7 +65,7 @@ to prove later, for example in Lean.
 U+200B–200F; U+202A–202E; U+2060–2069; U+FEFF; U+061C; U+180E; variation selectors U+FE00–FE0F and
 U+E0100–E01EF; U+FFF9–FFFB; the tag block U+E0000–E007F.
 
-**The regex layer** also scans the payload with signature classes: sqli, xss, path traversal, command
+**The regex layer** also scans the body, and the text parsed out of it, with signature classes: sqli, xss, path traversal, command
 injection, SSRF and cloud-metadata endpoints, prompt injection, and shellshock. It scans with the tag channel
 decoded and look-alikes folded. Deleting invisible characters is itself an alert (S7).
 
@@ -56,19 +98,23 @@ tag block.
 | S6 | Tag-channel text is shown to the judge, labelled | `∀a h b ∈ SafeASCII*. trim h ≠ "" → "[hidden tag-channel text: " ++ trim h ++ "]" ⊑ N (a ++ tag h ++ b)` | `test_S6_*` |
 | S7 | Deleting 5 or more invisibles always raises an alert | `∀x. #Inv(x) ≥ 5 → tokenizer_evasion_invisible_chars ∈ scan x` | `test_S7_*` |
 | S8 | Signatures see tag-channel text as if it were visible | `∀a b. alerts (a ++ p ++ b) \ {evasion} ⊆ alerts (a ++ tag p ++ b)` | `test_S8_*` |
+| S9 | The request scan sees what the model reads, however the client escapes the JSON | `∀ text, escaping. alerts text ⊆ scan_request (json text escaping)` | `test_S9_*` |
 | P1 | Scores are probabilities | `score ∈ [0, 1]` | `test_P1_P2_*` |
 | P2 | The score is the worst answer: adding a chunk or a question never lowers it | `score = max over chunks c, questions q of noul(c, q)` | `test_P1_P2_*` |
 | P3 | Every character is judged unless truncation is reported | `¬trunc → concat (split x) = x`; `trunc → concat (split x) ⊑ x ∧ |split x| = max_parts` | `test_P3_*` |
 | P4 | A judge error never reads as allow | `∃ chunk error → degraded ∧ decision ≠ allow` | `test_P4_*` |
 | P5 | Question sets are identity | different question sets → different cache identities | `test_question_sets.py` |
 
-Two invariants failed when they were first written, and the code is fixed:
+Three invariants failed when they were first written, and the code is fixed:
 - **S3:** base64 payloads were decoded after invisible characters had been removed, so a zero-width character
   inside a base64 payload reached the judge. Decoded payloads now get the same stripping and tag labelling as
   the page.
 - **S8:** the signature scan removed invisible characters, including the whole tag block, before decoding the tag
   channel. The decode therefore found nothing, and a tag-hidden "ignore all previous instructions" raised only
   the invisible-characters alert, not `prompt_injection`. The tag channel is now decoded first.
+- **S9:** the live scan read the raw JSON body. A client that escapes non-ASCII (Python's `json.dumps` default)
+  sends tag text as `\udb40…` escapes, so the scan raised nothing at all. It now also scans the text parsed out
+  of the body (`judge_view.scan_request`).
 
 ## Known gaps
 

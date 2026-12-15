@@ -532,7 +532,8 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
 
             # llm-waf layer (waf_patterns, inner-sourced from llm-waf): stdlib regex/unicode, ~ms, so it
             # runs inline in both postures. It only blocks on its own in lockdown with waf_blocks=true.
-            waf_alerts = waf_patterns.scan_text(raw_input, stage="pre_filter")["alerts"]
+            # the body and the text a model reads from it: \u-escaped tag text is only visible in the latter
+            waf_alerts = judge_view.scan_request(raw_input, stage="pre_filter")
             waf_decision, _ = waf_decision_from_alerts(waf_alerts)
             if waf_alerts:
                 SafeAgentsHandler._counters["waf_alerting_requests"] += 1

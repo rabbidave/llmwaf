@@ -260,6 +260,21 @@ def canonicalize(text: str):
     return t, info
 
 
+def scan_request(raw: str, stage: str = "pre_filter") -> list:
+    """The regex layer on a request: the body as received AND the text a model reads from it.
+
+    A client that serializes with ensure_ascii sends the tag channel and invisibles as \\u escapes, which the
+    body scan cannot see; json.loads turns them back into the characters. Alerts found only in the extracted
+    text are added with "view": "extracted" (their offsets are into that text, not the body)."""
+    alerts = waf_patterns.scan_text(raw, stage=stage)["alerts"]
+    extracted = extract_text(raw, stage)
+    if extracted != raw:
+        have = {a.get("type") for a in alerts}
+        alerts += [dict(a, view="extracted") for a in waf_patterns.scan_text(extracted, stage=stage)["alerts"]
+                   if a.get("type") not in have]
+    return alerts
+
+
 def judge_text(raw: str, stage: str = "pre_filter") -> tuple:
     """(view, evidence). evidence: what changed, the entropy profile of the extracted text, sha256 of
     the view. `changed` is True when canonicalization altered what the judge reads."""
