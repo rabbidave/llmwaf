@@ -134,16 +134,35 @@ def _aggregate(per_chunk: List[Dict[str, float]]) -> Dict[str, float]:
 
 
 def ask_systemone(judge, content: str, timeout: float) -> Dict[str, Any]:
-    """The choice question on /v1/systemone; probabilities per option, per chunk, aggregated."""
+    """The choice question on /v1/systemone; probabilities per option, per chunk, aggregated.
+
+    A decision model reads each chunk in one batch, so chunks are cut to the runtime's batch size when that is
+    smaller than chunk_tokens (as systemone_client does), keeping the coverage chunk_tokens x max_chunks: a
+    smaller batch costs calls, not coverage. A runtime that names its batch in an error is learned and the
+    chunk re-cut."""
     budget = int(judge.spec.get("chunk_tokens") or 3000)
-    cpt = float(sc.DEFAULT_CHARS_PER_TOKEN if hasattr(sc, "DEFAULT_CHARS_PER_TOKEN") else 4)
-    parts, truncated = sc._split(content, budget, cpt, int(judge.spec.get("max_chunks") or sc.MAX_CHUNKS))
-    per, t0 = [], time.monotonic()
-    for i, part in enumerate(parts):
+    cap = int(judge.spec.get("max_chunks") or sc.MAX_CHUNKS)
+    rt = sc.runtime(judge.base, judge.model, judge.key)
+    cpt = float(rt.get("chars_per_token") or sc.DEFAULT_CHARS_PER_TOKEN)
+    eff = min(budget, int(rt["batch"] * 0.9)) if rt.get("batch") else budget
+    queue, truncated = sc._split(content, eff, cpt, cap * max(1, math.ceil(budget / float(max(64, eff)))))
+    per, parts, t0 = [], [], time.monotonic()
+    while queue:
+        part = queue.pop(0)
+        i = len(parts)
         body = {"model": judge.model, "state": part, "questions": QUESTION}
         if judge.spec.get("jit_ttl"):
             body["ttl"] = int(judge.spec["jit_ttl"])
         st, resp = sc._post_with_retry(judge.base + "/v1/systemone", body, judge.key, timeout, retries=0)
+        m = sc._TOO_LARGE.search(json.dumps(resp)) if st != 200 else None
+        if m:                                          # the runtime named its real batch: cut to it and retry
+            n_tok, batch = int(m.group(1)), int(m.group(2))
+            new = sc._learn(judge.base, judge.model, batch, len(part), n_tok)
+            subs, _ = sc._split(part, max(64, int(batch * 0.9)), new["chars_per_token"], 10 ** 6)
+            if len(subs) > 1:
+                queue[:0] = subs
+                continue
+        parts.append(part)
         if st != 200 or not isinstance(resp, dict) or "answers" not in resp:
             raise StageFailed("chunk %d: http_%s %s" % (i, st, str(resp.get("_error") or resp.get("_raw")
                                                                        or resp)[:200]))

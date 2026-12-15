@@ -172,12 +172,33 @@ class Validator:
                 r = toolcall.ask(j, text)
                 cells.append({"phase": "tool_call", "judge": name, "score": r["p_block"],
                               "triggered": r["p_block"] >= thr, "category": r.get("category"), "ms": r.get("ms")})
+                self._drift(name, j, text, {"status": "ok", "p": {"injection": r["p_block"]}, "ms": r.get("ms"),
+                                            "chunks": r.get("chunks") or 1, "truncated": bool(r.get("truncated"))},
+                            r["p_block"] >= thr)
             except Exception as exc:  # noqa: BLE001 - deferred or failed: no verdict, retried
                 missing = True
                 cells.append({"phase": "tool_call", "judge": name,
                               "error": "%s: %s" % (type(exc).__name__, str(exc)[:200])})
+                self._drift(name, j, text, {"status": "not_yet" if hasattr(exc, "retry_after") else "error"}, None)
         injection = None if missing else any(c.get("triggered") for c in cells)
         return {"injection": injection, "question": "tool_call", "cells": cells}
+
+    def _drift(self, name: str, j, text: str, rec: Dict[str, Any], fired) -> None:
+        """The sink's judges drift like the proxy's: same window, recorded as sink/<judge>, a snapshot in
+        <home>/drift/drift-sink.jsonl every few minutes (llmwaf drift shows it). Never fails a verdict."""
+        try:
+            import drift
+            ident = getattr(j, "_drift_identity", None)
+            if ident is None:
+                ident = j._drift_identity = hashlib.sha256(json.dumps(j.cache_identity(), sort_keys=True,
+                                                                      default=str).encode()).hexdigest()[:16]
+            ct, mc = int(j.spec.get("chunk_tokens") or 3000), int(j.spec.get("max_chunks") or 8)
+            d = drift.get(self.schema)
+            d.record("sink/" + name, ident, {"chunk_tokens": ct, "max_chunks": mc, "reads_tokens": ct * mc},
+                     len(text or ""), rec, fired=fired)
+            d.maybe_snapshot("drift-sink.jsonl")
+        except Exception:  # noqa: BLE001
+            pass
 
     def judge(self, text: str) -> Dict[str, Any]:
         """Every phase x judge cell, with any deferred chain stage run inline. -> {"injection": bool|None, ...}

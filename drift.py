@@ -151,22 +151,44 @@ class Drift:
             self.baseline = self._load()
 
     def _capture(self, judge: str) -> None:
+        """Write this judge's baseline into the shared file. The proxy and the sink (another process) both
+        write it, so the file is re-read and merged under a lock: neither drops the other's judges."""
+        import jit
         with self.lock:
-            s = self._summary(list(self.calls.get(judge) or []))
-            self.baseline[judge] = {"identity": self.identity.get(judge), "captured": int(time.time()), "summary": s}
-            data = {"judges": self.baseline}
+            entry = {"identity": self.identity.get(judge), "captured": int(time.time()),
+                     "summary": self._summary(list(self.calls.get(judge) or []))}
         os.makedirs(home(), exist_ok=True)
-        tmp = self._path() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=1)
-        os.replace(tmp, self._path())
-        self._mtime = os.path.getmtime(self._path())
+        lock = jit._FileLock(self._path() + ".lock")
+        if not lock.acquire(10.0):
+            return
+        try:
+            try:
+                data = json.load(open(self._path(), encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {"judges": {}}
+            data.setdefault("judges", {})[judge] = entry
+            tmp = self._path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=1)
+            os.replace(tmp, self._path())
+            self.baseline = data["judges"]
+            self._mtime = os.path.getmtime(self._path())
+        finally:
+            lock.release()
 
-    def append_snapshot(self) -> Optional[str]:
+    def maybe_snapshot(self, filename: str, every_s: float = 300.0) -> Optional[str]:
+        """For a process without the proxy's poll (the sink): a snapshot at most every every_s seconds."""
+        now = time.time()
+        if now - getattr(self, "_last_snap", 0.0) < every_s:
+            return None
+        self._last_snap = now
+        return self.append_snapshot(filename)
+
+    def append_snapshot(self, filename: str = "drift.jsonl") -> Optional[str]:
         if not self.enabled or not self.calls:
             return None
         os.makedirs(home(), exist_ok=True)
-        path = os.path.join(home(), "drift.jsonl")
+        path = os.path.join(home(), filename)
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(dict(self.snapshot(), at=int(time.time())), separators=(",", ":")) + "\n")
         return path
@@ -180,6 +202,18 @@ def get(schema_cfg: Optional[dict] = None) -> Drift:
     if _DRIFT is None:
         _DRIFT = Drift(schema_cfg)
     return _DRIFT
+
+
+def last_snapshot(filename: str = "drift-sink.jsonl") -> Optional[Dict[str, Any]]:
+    """The newest snapshot another process wrote (the sink's), for llmwaf drift."""
+    try:
+        with open(os.path.join(home(), filename), "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - (1 << 20)))
+            lines = [ln for ln in f.read().splitlines() if ln.strip()]
+        return json.loads(lines[-1]) if lines else None
+    except (OSError, ValueError):
+        return None
 
 
 def reset_baseline() -> bool:

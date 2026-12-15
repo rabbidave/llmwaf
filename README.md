@@ -93,7 +93,8 @@ llmwaf status         # posture, judges, SLA, traffic, bans
 ```
 
 Agents point their base URL at `http://127.0.0.1:8787/v1`. Proxied: `/v1/chat/completions`, `/v1/completions`,
-`/v1/responses`, `/v1/embeddings`, `/api/v1/chat`; `GET /v1/models` passes through; anything else gets 404.
+`/v1/responses`, `/v1/embeddings`, `/v1/messages` (Anthropic), `/api/v1/chat`; `GET /v1/models` passes through;
+anything else gets 404. Streams are judged whole, then re-emitted in the client's format (OpenAI or Anthropic).
 Allowed traffic is forwarded unchanged, with the verdict in `X-Safeagents-*` headers.
 
 | command | does |
@@ -133,7 +134,9 @@ manage bans by hand.
 `llmwaf start` probes candidate endpoints (`LLMWAF_ENDPOINTS`, `OPENAI_BASE_URL`, `localize.json` `endpoints`, ...)
 and, for each that answers, inventories it with [ai-bom](https://github.com/Trusera/ai-bom) (CycloneDX; the digest
 is stable across runs), records a signed binding event anchored to safeagents' journal, and routes each model id to
-the copy already loaded. The binding also records how each loaded model was loaded (context length, parallel
+the copy already loaded that answers the request's API (404 `no_runtime` when the model is bound but none does). A
+JIT load or unload, and a runtime `serve.py` launches, update the routes at once; the poll is the backstop. The
+binding also records how each loaded model was loaded (context length, parallel
 slots, quant, flash attention, KV cache placement). With `runtimes.poll_s` set, the proxy re-checks every runtime
 on that period and records only what changed, a reload with new settings included. Run here against LM Studio,
 stock llama.cpp and patched llama.cpp builds.
@@ -141,7 +144,13 @@ stock llama.cpp and patched llama.cpp builds.
 The judges drift too: the proxy keeps the last `drift.window` calls of each judge stage, captures a baseline from the
 first full window, and reports payload size, truncation, fire, unsure and error rates, p95 latency and the PSI of
 P(injection) and payload size against that baseline (`llmwaf drift`, `/health` → `drift`, and a line in
-`<home>/drift/drift.jsonl` each poll). A changed judge (model, settings or binary) starts a new baseline.
+`<home>/drift/drift.jsonl` each poll). The sink's judges are recorded too, as `sink/<judge>`, in safeagents'
+process (`drift-sink.jsonl`). A changed judge (model, settings or binary) starts a new baseline.
+
+Binding also checks that each live judge fits what its runtime loaded: a decision model's chunk plus question
+against the runtime's batch (a smaller batch works, with chunks cut to it and more calls), an LM judge's chunk,
+prompt and answer against its context per slot. `llmwaf start` exits 78 when a judge cannot fit; `llmwaf status`
+and `llmwaf drift` show the check, and a runtime that does not report the number is left unchecked.
 
 ## SLA and evidence
 

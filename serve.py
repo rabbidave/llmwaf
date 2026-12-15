@@ -462,6 +462,7 @@ def _launch(name, ttl, load_timeout, cat) -> Dict[str, Any]:
                             retry_after=120)
     st["state"] = "paging" if fit["paging"] else "up"
     _save(name, st, cat)
+    _note(st["base_url"], m["model_id"], True, m["dialect"])
     touch(name, cat)
     subprocess.Popen([sys.executable, os.path.abspath(__file__), "watch", name, "--ttl", str(int(ttl))],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_detached())
@@ -478,10 +479,21 @@ def _tail(path: str, n: int = 1200) -> str:
         return ""
 
 
+def _note(base_url: str, model: str, loaded: bool, dialect: Optional[str] = None) -> None:
+    """Route the proxy to (or away from) a runtime launched here as soon as it is up (or down)."""
+    try:
+        import runtimes
+        runtimes.note(base_url, model, loaded, server="llama.cpp", dialects=[dialect] if dialect else None)
+    except Exception:  # noqa: BLE001 - routing catches up at the next runtimes poll
+        pass
+
+
 def down(name: str, cat=None, why: str = "stopped") -> None:
     st = load(name, cat)
     for k in ("companion_pid", "pid"):
         kill_tree(st.get(k))
+    if st.get("base_url") and st.get("model"):
+        _note(st["base_url"], st["model"], False)
     if st:
         _save(name, dict(st, state=why, stopped=time.time()), cat)
 

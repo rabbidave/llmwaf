@@ -158,9 +158,36 @@ def reported_batch(base: str, model: str, api_key=None, timeout: float = 5.0):
     return min(vals) if vals else None
 
 
+def _epoch(base: str) -> str:
+    """Which binding of this runtime is current: its bind event and what it has loaded (runtimes.json).
+    A rebind, a reload or a JIT load/unload changes it, so what was learned about the old load is dropped."""
+    try:
+        import runtimes
+        doc = runtimes._routes_doc() or {}
+        for r in doc.get("runtimes") or []:
+            if (r.get("base_url") or "").rstrip("/") == base.rstrip("/"):
+                jit_loaded = sorted(m for m, v in (r.get("lmstudio") or {}).items() if (v or {}).get("loaded"))
+                return "%s|%s|%s" % (r.get("event"), json.dumps(r.get("loaded") or [], sort_keys=True), jit_loaded)
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _rt_key(base: str, model: str) -> tuple:
+    return (base.rstrip("/"), model, _epoch(base))
+
+
+def forget(base: str, model: str) -> None:
+    """Drop what was learned about this model on this server (every binding of it): it was reloaded."""
+    b = base.rstrip("/")
+    with _RT_LOCK:
+        for k in [k for k in _RUNTIME if k[0] == b and k[1] == model]:
+            _RUNTIME.pop(k, None)
+
+
 def runtime(base: str, model: str, api_key=None) -> dict:
-    """{batch, chars_per_token, source} for this model on this server, probed once per process."""
-    k = (base.rstrip("/"), model)
+    """{batch, chars_per_token, source} for this model on this server, probed once per binding."""
+    k = _rt_key(base, model)
     with _RT_LOCK:
         if k in _RUNTIME:
             return _RUNTIME[k]
@@ -172,7 +199,7 @@ def runtime(base: str, model: str, api_key=None) -> dict:
 
 def _learn(base: str, model: str, batch: int, chars: int, tokens: int) -> dict:
     with _RT_LOCK:
-        rt = _RUNTIME.setdefault((base.rstrip("/"), model), {"batch": None, "chars_per_token": None, "source": None})
+        rt = _RUNTIME.setdefault(_rt_key(base, model), {"batch": None, "chars_per_token": None, "source": None})
         rt["batch"] = int(batch) if not rt["batch"] else min(int(batch), int(rt["batch"]))
         if tokens:
             rt["chars_per_token"] = max(1.0, chars / float(tokens))

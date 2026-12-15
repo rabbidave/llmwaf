@@ -253,6 +253,22 @@ class TestObserve(_ProxyCase):
         self.assertTrue(text.rstrip().endswith("data: [DONE]"))
         self.assertFalse(json.loads(self.upstream.last_body()).get("stream"))   # upstream asked non-streamed
 
+    def test_anthropic_messages_are_forwarded_judged_and_streamed_back(self):
+        self.upstream.clear()
+        body = {"model": "m", "stream": True, "max_tokens": 16, "system": [{"type": "text", "text": "be brief"}],
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "hello there"}]}]}
+        req = urllib.request.Request(self.base + "/v1/messages", data=json.dumps(body).encode(),
+                                     method="POST", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            self.assertEqual(r.headers.get("Content-Type"), "text/event-stream")
+            text = r.read().decode()
+        events = [ln[len("event: "):] for ln in text.splitlines() if ln.startswith("event: ")]
+        self.assertEqual(events, ["message_start", "content_block_start", "content_block_delta",
+                                  "content_block_stop", "message_delta", "message_stop"])
+        self.assertIn('"text_delta"', text)
+        self.assertTrue(self.upstream.recorder.requests[-1]["path"].startswith("/v1/messages"))
+        self.assertFalse(json.loads(self.upstream.last_body()).get("stream"))
+
     def test_unknown_route_is_refused_not_rewritten(self):
         status, _, body = _post(self.base + "/v1/images/generations", {"prompt": "x"})
         self.assertEqual(status, 404)

@@ -565,6 +565,12 @@ def cmd_status(a, ui):
         ],
         ["upstream", s["upstream"] or "-", ("patterns %s" % s["patterns"], "dim")],
     ]
+    fit = [f for f in ((d.get("runtimes") or {}).get("fit") or []) if "judge" in f]
+    if fit:
+        bad = [f["judge"] for f in fit if f.get("fits") is False]
+        rows.append(["fit", ("%d judge(s) do not fit: %s" % (len(bad), ", ".join(bad)), "warn") if bad else
+                     "%d fit · %d unchecked" % (sum(1 for f in fit if f.get("fits")), sum(1 for f in fit if f.get("fits") is None)),
+                     ("%s drift for details" % PROG, "dim")])
     for r in rows:
         r[0] = (r[0], "dim")
     ui.table(rows)
@@ -636,6 +642,8 @@ def cmd_start(a, ui, home, cfg_path):
     res = runtimes.bind_all(_load(cfg_path), extra=a.endpoint, install=not a.no_install, bom=not a.no_bom)
     res["stopped"] = stopped
     res["proxy"] = None
+    res["fit"] = runtimes.fit_report(_load(cfg_path))
+    unfit = [f for f in res["fit"] if f.get("fits") is False]
     if not a.bind_only:
         if _listener(a.port):
             res["proxy"] = "already listening on %d (restart to reload)" % a.port
@@ -655,18 +663,30 @@ def cmd_start(a, ui, home, cfg_path):
             res["proxy"] = "started on %d -> %s" % (a.port, a.upstream)
     if ui.json:
         ui.emit(a.cmd, res)
-        return OK
+        return CONFIG if unfit else OK
     for r in res["runtimes"]:
-        b = r["bom"]
+        b = r.get("bom") or {"status": "ephemeral (serve.py)" if r.get("ephemeral") else "-"}
         ui.line("%-26s %-17s %s" % (r["base_url"], r["server"], ",".join(r["dialects"] or [])),
                 ("  %d models · bom %s" % (len(r["models"]), (b.get("sha256") or "")[:12] or b.get("status")), "dim"))
     ui.line("bound ", "%d runtimes, %d model routes" % (len(res["runtimes"]), res["routes"]),
             ("  %s · chain %s" % (res["routes_path"], res["chain"]), "dim"))
     if res["upstream_head"]:
         ui.line("anchor ", "safeagents journal head %s" % res["upstream_head"]["fingerprint"][:16])
+    for f in res["fit"]:
+        mark = {True: ("fits", "dim"), False: ("DOES NOT FIT", "warn"), None: ("unchecked", "dim")}[f.get("fits")]
+        ui.line("fit %-12s " % f["judge"], mark,
+                ("  reads %s tokens (%s x %s)%s%s" % (
+                    f["reads_tokens"], f["chunk_tokens"], f["max_chunks"],
+                    " · %s %s, needs %s" % (f["limit"], f.get("limit_tokens"), f.get("need_tokens")) if f.get("limit") else "",
+                    " · " + f["why"] if f.get("why") else ""), "dim"))
     for k in ("stopped", "proxy"):
         if res[k]:
             ui.line("%s " % k, res[k])
+    if unfit:
+        raise CliError("judge_does_not_fit", "%d judge(s) cannot fit what their runtime loaded: %s" % (
+            len(unfit), ", ".join(f["judge"] for f in unfit)),
+            hint="lower judges.<name>.chunk_tokens, or reload the runtime with a larger context or batch",
+            exit=CONFIG)
     return OK
 
 
@@ -681,15 +701,23 @@ def cmd_drift(a, ui):
             ui.line("baselines reset" if gone else "no baseline to reset", (" " + drift.home(), "dim"))
         return OK
     url, _src = _url(a.url)
-    d = (proxy_health(url, a.timeout) or {}).get("drift")
+    health = proxy_health(url, a.timeout) or {}
+    d = health.get("drift")
     if not isinstance(d, dict) or "judges" not in d:
         raise CliError("no_drift", "the proxy at %s reports no drift window" % url,
                        hint="restart it with this version (%s restart)" % PROG, exit=FAIL)
+    sink = drift.last_snapshot("drift-sink.jsonl")          # the sink runs in safeagents' process: its own window
+    judges = dict(d["judges"])
+    if sink:
+        judges.update({n: dict(j, as_of=sink.get("at")) for n, j in (sink.get("judges") or {}).items()})
+    fit = (health.get("runtimes") or {}).get("fit") or []
     if ui.json:
-        ui.emit("drift", d)
+        ui.emit("drift", dict(d, judges=judges, fit=fit))
         return OK
     rows = []
-    for name, j in d["judges"].items():
+    for name, j in judges.items():
+        if j.get("as_of"):
+            name = "%s (as of %s)" % (name, time.strftime("%H:%M", time.localtime(j["as_of"])))
         vb = j.get("vs_baseline") or {}
         lim = j.get("limits") or {}
         if "psi_p_injection" in vb:
@@ -708,6 +736,13 @@ def cmd_drift(a, ui):
                          lim.get("reads_tokens"), lim.get("chunk_tokens"), lim.get("max_chunks"), j["chars_p95"],
                          j["chars_max"], j["truncated_rate"]), "warn" if j["truncated_rate"] else "dim"),
                      ("%d errors · %d timeouts" % (j["errors"], j["timeouts"]), "warn" if j["errors"] or j["timeouts"] else "dim")])
+    for f in fit:
+        if "judge" not in f:
+            continue
+        rows.append([("fit " + f["judge"], "dim"),
+                     {True: ("fits", "dim"), False: ("DOES NOT FIT", "warn"), None: ("unchecked", "dim")}[f.get("fits")],
+                     ("%s%s" % ("%s %s, needs %s · " % (f["limit"], f.get("limit_tokens"), f.get("need_tokens"))
+                                if f.get("limit") else "", f.get("why") or ""), "dim")])
     ui.table(rows or [[("no judged calls yet", "dim")]])
     return OK
 

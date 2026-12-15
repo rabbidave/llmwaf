@@ -612,8 +612,7 @@ def main() -> int:
                 if ident and ident != j.model:
                     j.model = ident
                     lm[0]["want"][n] = ident
-                with _sc._RT_LOCK:
-                    _sc._RUNTIME.pop((j.base.rstrip("/"), j.model), None)
+                _sc.forget(j.base, j.model)
                 healed[n] = time.time()
                 print("[load] %s loaded as %s" % (n, j.model), flush=True)
                 return True

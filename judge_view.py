@@ -66,6 +66,15 @@ def _part_text(part) -> str:
         return "[image %s]" % ("inline attachment" if str(url).startswith("data:") else str(url)[:200])
     if t in ("input_audio", "file", "input_file"):
         return "[%s attachment]" % t
+    if t in ("image", "document"):                                       # Anthropic Messages blocks
+        src = part.get("source") or {}
+        return "[%s %s]" % (t, "inline attachment" if src.get("type") == "base64" else str(src.get("url") or "")[:200])
+    if t == "tool_use":
+        return "[tool call %s] %s" % (part.get("name") or "?", json.dumps(part.get("input"), ensure_ascii=False))
+    if t == "tool_result":
+        return "[tool result]\n%s" % _content_text(part.get("content"))
+    if t == "thinking" and isinstance(part.get("thinking"), str):
+        return "[thinking]\n" + part["thinking"]
     return ""
 
 
@@ -126,9 +135,11 @@ def extract_text(raw: str, stage: str = "pre_filter") -> str:
                 parts.append(ch["text"])
         for item in doc.get("output") or []:                             # /v1/responses
             parts += _messages_text([item])
+        if doc.get("type") == "message" and isinstance(doc.get("content"), list):   # /v1/messages
+            parts += _messages_text([{"role": doc.get("role") or "assistant", "content": doc["content"]}])
     else:
-        if isinstance(doc.get("system"), str):
-            parts.append("[system]\n" + doc["system"])
+        if isinstance(doc.get("system"), (str, list)):                  # Anthropic: a string or text blocks
+            parts.append("[system]\n" + _content_text(doc["system"]))
         if isinstance(doc.get("instructions"), str):
             parts.append("[instructions]\n" + doc["instructions"])
         parts += _messages_text(doc.get("messages"))

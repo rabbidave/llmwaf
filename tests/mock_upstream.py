@@ -47,7 +47,11 @@ class _Handler(BaseHTTPRequestHandler):
                  "headers": {k.lower(): v for k, v in self.headers.items()}}
         self.server.recorder.add(entry)
 
-        if getattr(self.server, "respond_with_completion", False):
+        if getattr(self.server, "respond_with_completion", False) and self.path.startswith("/v1/messages"):
+            payload = {"id": "msg_mock", "type": "message", "role": "assistant", "model": "m",
+                       "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+                       "stop_sequence": None, "usage": {"input_tokens": 3, "output_tokens": 1}}
+        elif getattr(self.server, "respond_with_completion", False):
             payload = {
                 "id": "chatcmpl-mock", "object": "chat.completion",
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},

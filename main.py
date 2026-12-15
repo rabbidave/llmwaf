@@ -111,7 +111,7 @@ def run_dotenv_guard_checks(text: str) -> list:
 # instead of being silently rewritten to chat/completions, which is what used to happen.
 POST_ROUTES = {"/v1/chat/completions": "/v1/chat/completions", "/chat/completions": "/v1/chat/completions",
                "/v1/completions": "/v1/completions", "/v1/responses": "/v1/responses",
-               "/v1/embeddings": "/v1/embeddings", "/api/v1/chat": "/api/v1/chat"}
+               "/v1/embeddings": "/v1/embeddings", "/api/v1/chat": "/api/v1/chat", "/v1/messages": "/v1/messages"}
 GET_PASSTHROUGH = {"/v1/models", "/api/v1/models", "/api/v0/models"}
 
 
@@ -143,6 +143,44 @@ def _sse_from_completion(body_text: str) -> Optional[bytes]:
         out.append("data: " + json.dumps({"id": doc.get("id"), "object": "chat.completion.chunk",
                                           "choices": [], "usage": doc["usage"]}) + "\n\n")
     out.append("data: [DONE]\n\n")
+    return "".join(out).encode("utf-8")
+
+
+def _sse_from_message(body_text: str) -> Optional[bytes]:
+    """The Anthropic Messages counterpart of _sse_from_completion: a finished message re-emitted as
+    message_start, one start/delta/stop per content block, message_delta and message_stop."""
+    try:
+        doc = json.loads(body_text)
+        blocks = doc.get("content")
+        if doc.get("type") != "message" or not isinstance(blocks, list):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+
+    def ev(name, data):
+        return "event: %s\ndata: %s\n\n" % (name, json.dumps(dict(data, type=name), ensure_ascii=False))
+    usage = doc.get("usage") or {}
+    out = [ev("message_start", {"message": dict(doc, content=[], stop_reason=None, stop_sequence=None,
+                                                 usage=dict(usage, output_tokens=0))})]
+    for i, b in enumerate(blocks):
+        b = b if isinstance(b, dict) else {"type": "text", "text": str(b)}
+        if b.get("type") == "text":
+            start, delta = dict(b, text=""), {"type": "text_delta", "text": b.get("text") or ""}
+        elif b.get("type") == "tool_use":
+            start = dict(b, input={})
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(b.get("input") or {}, ensure_ascii=False)}
+        elif b.get("type") == "thinking":
+            start, delta = dict(b, thinking=""), {"type": "thinking_delta", "thinking": b.get("thinking") or ""}
+        else:
+            start, delta = b, None
+        out.append(ev("content_block_start", {"index": i, "content_block": start}))
+        if delta is not None:
+            out.append(ev("content_block_delta", {"index": i, "delta": delta}))
+        out.append(ev("content_block_stop", {"index": i}))
+    out.append(ev("message_delta", {"delta": {"stop_reason": doc.get("stop_reason"),
+                                              "stop_sequence": doc.get("stop_sequence")},
+                                    "usage": {"output_tokens": usage.get("output_tokens", 0)}}))
+    out.append(ev("message_stop", {}))
     return "".join(out).encode("utf-8")
 
 
@@ -292,7 +330,7 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
             "posture": self._posture(),
             "escalation": SafeAgentsHandler._escalation.state() if SafeAgentsHandler._escalation else None,
             "sla": SafeAgentsHandler._sla.status() if SafeAgentsHandler._sla else None,
-            "runtimes": (lambda p: {"poll_s": p.every, "last": p.last} if p else None)(
+            "runtimes": (lambda p: {"poll_s": p.every, "last": p.last, "fit": getattr(p, "fit", None)} if p else None)(
                 getattr(SafeAgentsHandler, "_runtimes", None)),
             "drift": self._drift(),
             "waf_patterns_version": waf_patterns.WAF_PATTERNS_VERSION,
@@ -437,6 +475,19 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            try:                                   # a bound model whose runtimes don't serve this API: say so now
+                mdl = json.loads(raw_input).get("model")
+                runtimes.route_for(mdl if isinstance(mdl, str) else None, self._upstream_path)
+            except runtimes.NoRuntime as exc:
+                body = json.dumps({"error": {"type": "no_runtime", "message": str(exc)}}).encode()
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            except Exception:  # noqa: BLE001 - an unparsable body is judged and answered as before
+                pass
             # Which local process sent this (pid / image): binds the event to an agent, not to a header claim.
             self._client = client_attrib.lookup(self.client_address[0], self.client_address[1],
                                                 self.server.server_address[1])
@@ -790,8 +841,9 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
             else:
                 body = normalized_record.encode('utf-8', 'replace') if isinstance(normalized_record, str) else json.dumps(normalized_record).encode('utf-8')
                 ctype = 'application/json'
-                if getattr(self, "_wants_stream", False) and self._upstream_path in ("/v1/chat/completions",):
-                    sse = _sse_from_completion(normalized_record)
+                if getattr(self, "_wants_stream", False) and self._upstream_path in ("/v1/chat/completions", "/v1/messages"):
+                    sse = (_sse_from_message if self._upstream_path == "/v1/messages" else _sse_from_completion)(
+                        normalized_record)
                     if sse is not None:
                         body, ctype = sse, 'text/event-stream'
                 self.send_response(200)
@@ -822,7 +874,11 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
             payload = dict(payload, stream=False)
             payload.pop("stream_options", None)
         # `llmwaf start` binds every runtime it found: a model it saw served elsewhere goes to that runtime.
-        bound = runtimes.route_for(payload.get("model")) if isinstance(payload, dict) else None
+        try:
+            bound = runtimes.route_for(payload.get("model"), getattr(self, "_upstream_path", None)) \
+                if isinstance(payload, dict) else None
+        except runtimes.NoRuntime as exc:
+            return json.dumps({"error": {"type": "no_runtime", "message": str(exc)}})
         base = bound or self.lm_studio_endpoint
         status, body = http_post(
             f"{base}{getattr(self, '_upstream_path', None) or '/v1/chat/completions'}",

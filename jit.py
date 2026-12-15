@@ -203,7 +203,9 @@ def ensure(spec: Dict[str, Any], base: str, key: Optional[str], model: str) -> D
         raise _deferred("oom: %s did not fit at its last load (%s); no reload for %ds" % (
             model, st.get("why", "")[:120], int(st["until"] - now)), retry_after=st["until"] - now)
     if resident(base, key, model) is not None:
+        _note(base, model, True)
         return st
+    _note(base, model, False)
     with _locks_guard:
         lk = _locks.setdefault(model, threading.Lock())
     with lk:                                            # one loader per model in this process ...
@@ -216,9 +218,21 @@ def ensure(spec: Dict[str, Any], base: str, key: Optional[str], model: str) -> D
         try:
             if resident(base, key, model) is not None:  # it finished loading while we waited
                 return load_state(model)
-            return _load(model, c, st)
+            new = _load(model, c, st)
+            if new.get("state") in ("warm", "paging"):
+                _note(base, model, True)
+            return new
         finally:
             fl.release()
+
+
+def _note(base: str, model: str, loaded: bool) -> None:
+    """Keep the proxy's routes in step with a load or unload seen here (runtimes.note); never fails a call."""
+    try:
+        import runtimes
+        runtimes.note(base, model, loaded)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _load(model: str, c: Dict[str, Any], st: Dict[str, Any]) -> Dict[str, Any]:

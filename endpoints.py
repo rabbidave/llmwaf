@@ -40,7 +40,8 @@ if os.path.dirname(os.path.abspath(__file__)) not in sys.path:   # siblings, als
 
 DIALECT_ROUTES = {"chat": ("POST", "/v1/chat/completions"), "completions": ("POST", "/v1/completions"),
                   "messages": ("POST", "/v1/messages"), "systemone": ("POST", "/v1/systemone"),
-                  "embedding": ("POST", "/embedding")}
+                  "embedding": ("POST", "/embedding"), "embeddings": ("POST", "/v1/embeddings"),
+                  "responses": ("POST", "/v1/responses"), "lmstudio_chat": ("POST", "/api/v1/chat")}
 TEXT_DIALECTS = ("chat", "completions", "messages", "gemini")
 # The load settings bound with a runtime: changing any of them is drift, like a changed file.
 LOAD_KEYS = ("context_length", "parallel", "flash_attention", "offload_kv_cache_to_gpu", "eval_batch_size")
