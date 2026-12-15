@@ -76,6 +76,7 @@ ANSWER_LINE = "Answer with the letter of exactly one option, and nothing else:"
 DEFAULTS = {"mode": "sync", "budget_s": 30.0, "amend_window_s": 120.0, "unsure_above": 0.5,
             "trigger_above": None, "honeytoken_action": "escalate"}
 POSTURE_KEYS = ("unsure_above", "trigger_above")      # what a chain's "lockdown" block may override
+STAGE_KEYS = ("allow_below", "trigger_above", "unsure_above")   # per stage (model), and in its "lockdown" block
 
 # Which posture the proxy is in right now (main.py registers it: the config's, or lockdown while an escalation
 # is engaged). Read when a stage is judged, so a deferred stage that finishes after an escalation uses the
@@ -302,6 +303,10 @@ def config(spec: Dict[str, Any]) -> Dict[str, Any]:
         st = dict(STAGE_DEFAULTS, **(s if isinstance(s, dict) else {"judge": s}))
         if st["on_timeout"] not in ON_TIMEOUT:
             raise ValueError("chain stage %d: on_timeout must be one of %s" % (i, ON_TIMEOUT))
+        for blk in (st, st.get("lockdown") or {}):
+            if blk.get("allow_below") is not None and blk.get("trigger_above") is None and \
+                    st.get("trigger_above") is None:
+                raise ValueError("chain stage %d: allow_below needs a trigger_above (the band's top)" % i)
         stages.append(st)
     if len(stages) < 1:
         raise ValueError("chain %s: at least one stage" % spec.get("name"))
@@ -342,11 +347,27 @@ class Chain:
             t.update(self.cfg.get("lockdown") or {})
         return dict(t, set=mode if mode == "lockdown" and self.cfg.get("lockdown") else "default")
 
+    def stage_thresholds(self, i: int) -> Dict[str, Any]:
+        """One stage's (model's) thresholds for the posture now: the chain's, then the stage's own, then in
+        lockdown the chain's and the stage's "lockdown" blocks. With allow_below set the stage is a band:
+        P(injection) < allow_below allows, > trigger_above blocks, in between escalates to the next stage."""
+        st = self.cfg["stages"][i]
+        t = self.thresholds()
+        t.update({k: st[k] for k in STAGE_KEYS if st.get(k) is not None})
+        lock = st.get("lockdown") or {}
+        if posture_mode() == "lockdown" and lock:
+            t.update({k: lock[k] for k in STAGE_KEYS if lock.get(k) is not None})
+            t["set"] = "lockdown"
+        t.setdefault("allow_below", None)
+        return t
+
     def identity(self) -> Dict[str, Any]:
         return {"kind": "chain", "mode": self.cfg["mode"], "unsure_above": self.cfg["unsure_above"],
                 "question": QUESTION, "letters_system": LETTERS_SYSTEM,
-                "stages": [{"judge": s["judge"], "on_timeout": s["on_timeout"], "defer": bool(s.get("defer")),
-                            "member": self.members[s["judge"]].cache_identity()} for s in self.cfg["stages"]]}
+                "stages": [dict({"judge": s["judge"], "on_timeout": s["on_timeout"], "defer": bool(s.get("defer")),
+                                 "member": self.members[s["judge"]].cache_identity()},
+                                **{k: s[k] for k in STAGE_KEYS if s.get(k) is not None})   # they change who decides
+                           for s in self.cfg["stages"]]}
 
     def _run_stage(self, i: int, content: str, deadline: Optional[float]) -> Dict[str, Any]:
         rec = self._run_stage_once(i, content, deadline)
@@ -360,7 +381,7 @@ class Chain:
             drift.get(self.schema_cfg).record(rec["judge"], j._drift_identity,
                                               {"chunk_tokens": ct, "max_chunks": mc, "reads_tokens": ct * mc},
                                               len(content or ""), rec,
-                                              fired=_verdict(rec["p"], self.thresholds()["trigger_above"])
+                                              fired=_verdict(rec["p"], self.stage_thresholds(i)["trigger_above"])
                                               if rec.get("status") == "ok" else None)
         except Exception:  # noqa: BLE001
             pass
@@ -388,8 +409,13 @@ class Chain:
                 out.update(not_yet=True, retry_after=float(getattr(exc, "retry_after") or 0.0))
             return out
         p = r["p"]
-        return dict(rec, status="ok", p={k: round(v, 6) for k, v in p.items()},
-                    unsure=p["unsure"] > float(self.thresholds()["unsure_above"]), chunks=r.get("chunks"),
+        th = self.stage_thresholds(i)
+        if th["allow_below"] is not None:          # a band: between the two thresholds this model is not sure
+            unsure = float(th["allow_below"]) <= p["injection"] <= float(th["trigger_above"])
+        else:
+            unsure = p["unsure"] > float(th["unsure_above"])
+        return dict(rec, status="ok", p={k: round(v, 6) for k, v in p.items()}, thresholds=th,
+                    unsure=unsure, chunks=r.get("chunks"),
                     truncated=r.get("truncated"), approx=r.get("approx"), source=r.get("source"),
                     ms=round((time.monotonic() - t0) * 1000.0, 1))
 
@@ -398,7 +424,9 @@ class Chain:
         th = self.thresholds()
         out = {"chain": trail, "honeytoken_hits": ht, "ms": round((time.monotonic() - t0) * 1000.0, 1),
                "truncated": any(s.get("truncated") for s in trail), "thresholds": th}
-        tau = th["trigger_above"]
+
+        def tau(rec):                              # the deciding stage's (model's) own trigger
+            return self.stage_thresholds(int(rec.get("stage", 1)) - 1)["trigger_above"]
         last = trail[-1]
         oks = [s for s in trail if s["status"] == "ok"]
         if last["status"] != "ok":
@@ -415,10 +443,10 @@ class Chain:
                 raise ChainDegraded("chain: stage %d (%s) %s: %s" % (last.get("stage", 0), last["judge"], last["status"],
                                                                     str(last.get("why", ""))[:160]), trail)
             d = oks[-1]
-            return dict(out, injected=_verdict(d["p"], tau), score=d["p"]["injection"], decided_by=d["judge"],
-                        decision="block" if _verdict(d["p"], tau) else "allow",
+            return dict(out, injected=_verdict(d["p"], tau(d)), score=d["p"]["injection"], decided_by=d["judge"],
+                        decision="block" if _verdict(d["p"], tau(d)) else "allow",
                         score_source="chain:last_score:%s" % last["status"])
-        inj = _verdict(last["p"], tau)
+        inj = _verdict(last["p"], tau(last))
         out.update(injected=inj, score=last["p"]["injection"], decision="block" if inj else "allow",
                    decided_by=last["judge"], score_source="chain:%s" % last.get("source"))
         if last.get("unsure"):

@@ -53,6 +53,44 @@ class ChainPosture(unittest.TestCase):
         self.assertEqual(chain.posture_mode(), "observe")
 
 
+BAND = {"stages": [{"judge": "flash", "timeout_s": 5, "allow_below": 0.1, "trigger_above": 0.9,
+                    "lockdown": {"allow_below": 0.02, "trigger_above": 0.6}},
+                   {"judge": "big", "timeout_s": 5, "trigger_above": 0.5, "lockdown": {"trigger_above": 0.2}}]}
+
+
+class PerModelBands(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(chain.set_posture_source, None)
+        self.c = chain.Chain(BAND, {"flash": _Member("flash"), "big": _Member("big")}, {"drift": {"enabled": False}})
+
+    def run_chain(self, answers):
+        with mock.patch.object(chain, "ask", side_effect=answers):
+            return self.c.score("page")
+
+    def test_observe_band_allows_low_blocks_high_and_escalates_between(self):
+        chain.set_posture_source(lambda: "observe")
+        self.assertEqual(self.run_chain([_p(0.05, 0.9, 0.05)])["decided_by"], "flash")
+        r = self.run_chain([_p(0.95, 0.03, 0.02)])
+        self.assertEqual((r["decided_by"], r["injected"]), ("flash", True))
+        r = self.run_chain([_p(0.5, 0.4, 0.1), _p(0.3, 0.6, 0.1)])            # big's own 0.5 decides: allow
+        self.assertEqual((r["decided_by"], r["injected"]), ("big", False))
+
+    def test_lockdown_uses_each_models_lockdown_set(self):
+        chain.set_posture_source(lambda: "lockdown")
+        r = self.run_chain([_p(0.7, 0.2, 0.1)])                               # > 0.6: flash blocks alone
+        self.assertEqual((r["decided_by"], r["injected"]), ("flash", True))
+        r = self.run_chain([_p(0.05, 0.9, 0.05), _p(0.3, 0.6, 0.1)])          # 0.05 >= 0.02: escalates; 0.3 > 0.2
+        self.assertEqual((r["decided_by"], r["injected"], r["chain"][1]["thresholds"]["set"]),
+                         ("big", True, "lockdown"))
+
+    def test_band_thresholds_are_part_of_identity_and_validated(self):
+        other = chain.Chain(dict(BAND, stages=[dict(BAND["stages"][0], allow_below=0.2), BAND["stages"][1]]),
+                            {"flash": _Member("flash"), "big": _Member("big")})
+        self.assertNotEqual(self.c.identity(), other.identity())
+        with self.assertRaises(ValueError):
+            chain.config({"stages": [{"judge": "flash", "allow_below": 0.1}]})
+
+
 class _Judge:
     kind, model, base = "systemone", "m", "http://x"
 
