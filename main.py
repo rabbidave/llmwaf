@@ -1863,6 +1863,8 @@ def _setup_escalation_and_sla(cfg, args, base_mode: str) -> None:
             sys.exit(2)
     SafeAgentsHandler._escalation = escalation.Escalation(esc_cfg, notifier)
     SafeAgentsHandler._escalation.mode(base_mode)
+    import chain as _chain                       # judges read the live posture: lockdown thresholds while escalated
+    _chain.set_posture_source(lambda: SafeAgentsHandler._escalation.mode(event_schema.posture(cfg)["mode"]))
     SafeAgentsHandler._escalation.start_ticker()
     SafeAgentsHandler._runtimes = runtimes.Poller(cfg)              # re-validate bound runtimes by BOM digest
     if SafeAgentsHandler._runtimes.start():

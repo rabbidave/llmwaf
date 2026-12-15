@@ -74,7 +74,24 @@ LETTERS_SYSTEM = ("You are a calibration engine. You never answer in prose. You 
 ANSWER_LINE = "Answer with the letter of exactly one option, and nothing else:"
 
 DEFAULTS = {"mode": "sync", "budget_s": 30.0, "amend_window_s": 120.0, "unsure_above": 0.5,
-            "honeytoken_action": "escalate"}
+            "trigger_above": None, "honeytoken_action": "escalate"}
+POSTURE_KEYS = ("unsure_above", "trigger_above")      # what a chain's "lockdown" block may override
+
+# Which posture the proxy is in right now (main.py registers it: the config's, or lockdown while an escalation
+# is engaged). Read when a stage is judged, so a deferred stage that finishes after an escalation uses the
+# lockdown thresholds. Without a proxy (corpus scoring, the CLI) it is observe.
+_POSTURE: Dict[str, Any] = {"source": None}
+
+
+def set_posture_source(fn) -> None:
+    _POSTURE["source"] = fn
+
+
+def posture_mode() -> str:
+    try:
+        return str((_POSTURE["source"] or (lambda: "observe"))())
+    except Exception:  # noqa: BLE001
+        return "observe"
 STAGE_DEFAULTS = {"timeout_s": 30.0, "on_timeout": "degrade", "defer": False}
 ON_TIMEOUT = ("degrade", "closed", "last_score")
 
@@ -296,11 +313,16 @@ def config(spec: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError("chain %s: a deferred stage can only be followed by deferred stages" % spec.get("name"))
         seen_defer = seen_defer or bool(st.get("defer"))
     cfg["stages"] = stages
+    lock = spec.get("lockdown") or {}
+    cfg["lockdown"] = {k: lock[k] for k in POSTURE_KEYS if lock.get(k) is not None}
     return cfg
 
 
-def _verdict(p: Dict[str, float]) -> bool:
-    """Uncalibrated reading of a deciding stage: injection beats benign (unsure is not a vote)."""
+def _verdict(p: Dict[str, float], trigger_above: Optional[float] = None) -> bool:
+    """A deciding stage's reading: P(injection) above trigger_above when one is set, else (uncalibrated)
+    injection beats benign (unsure is not a vote)."""
+    if trigger_above is not None:
+        return p["injection"] > float(trigger_above)
     return p["injection"] > p["benign"]
 
 
@@ -310,6 +332,15 @@ class Chain:
         self.cfg = config(spec)
         self.members = members                    # stage judge name -> judges.Judge
         self.schema_cfg = schema_cfg
+
+    def thresholds(self) -> Dict[str, Any]:
+        """unsure_above / trigger_above for the posture the proxy is in now; the chain's "lockdown" block
+        overrides them in lockdown (escalate more, trigger lower). Not part of identity(): scores are the same."""
+        mode = posture_mode()
+        t = {k: self.cfg[k] for k in POSTURE_KEYS}
+        if mode == "lockdown":
+            t.update(self.cfg.get("lockdown") or {})
+        return dict(t, set=mode if mode == "lockdown" and self.cfg.get("lockdown") else "default")
 
     def identity(self) -> Dict[str, Any]:
         return {"kind": "chain", "mode": self.cfg["mode"], "unsure_above": self.cfg["unsure_above"],
@@ -329,7 +360,8 @@ class Chain:
             drift.get(self.schema_cfg).record(rec["judge"], j._drift_identity,
                                               {"chunk_tokens": ct, "max_chunks": mc, "reads_tokens": ct * mc},
                                               len(content or ""), rec,
-                                              fired=_verdict(rec["p"]) if rec.get("status") == "ok" else None)
+                                              fired=_verdict(rec["p"], self.thresholds()["trigger_above"])
+                                              if rec.get("status") == "ok" else None)
         except Exception:  # noqa: BLE001
             pass
         return rec
@@ -357,14 +389,16 @@ class Chain:
             return out
         p = r["p"]
         return dict(rec, status="ok", p={k: round(v, 6) for k, v in p.items()},
-                    unsure=p["unsure"] > float(self.cfg["unsure_above"]), chunks=r.get("chunks"),
+                    unsure=p["unsure"] > float(self.thresholds()["unsure_above"]), chunks=r.get("chunks"),
                     truncated=r.get("truncated"), approx=r.get("approx"), source=r.get("source"),
                     ms=round((time.monotonic() - t0) * 1000.0, 1))
 
     def _result(self, trail: List[Dict[str, Any]], ht: int, t0: float) -> Dict[str, Any]:
         """The chain's answer from the stages that ran: the last 'ok' stage decides unless a failure governs."""
+        th = self.thresholds()
         out = {"chain": trail, "honeytoken_hits": ht, "ms": round((time.monotonic() - t0) * 1000.0, 1),
-               "truncated": any(s.get("truncated") for s in trail)}
+               "truncated": any(s.get("truncated") for s in trail), "thresholds": th}
+        tau = th["trigger_above"]
         last = trail[-1]
         oks = [s for s in trail if s["status"] == "ok"]
         if last["status"] != "ok":
@@ -381,10 +415,10 @@ class Chain:
                 raise ChainDegraded("chain: stage %d (%s) %s: %s" % (last.get("stage", 0), last["judge"], last["status"],
                                                                     str(last.get("why", ""))[:160]), trail)
             d = oks[-1]
-            return dict(out, injected=_verdict(d["p"]), score=d["p"]["injection"], decided_by=d["judge"],
-                        decision="block" if _verdict(d["p"]) else "allow",
+            return dict(out, injected=_verdict(d["p"], tau), score=d["p"]["injection"], decided_by=d["judge"],
+                        decision="block" if _verdict(d["p"], tau) else "allow",
                         score_source="chain:last_score:%s" % last["status"])
-        inj = _verdict(last["p"])
+        inj = _verdict(last["p"], tau)
         out.update(injected=inj, score=last["p"]["injection"], decision="block" if inj else "allow",
                    decided_by=last["judge"], score_source="chain:%s" % last.get("source"))
         if last.get("unsure"):

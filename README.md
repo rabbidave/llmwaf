@@ -55,6 +55,10 @@ safeagents' tool calls. How each scores: [BENCHMARKS.md](BENCHMARKS.md).
 - **Escalation** is temporary: lockdown holds for 7 minutes after the last injection or unavailable judge
   (`--lockdown-cooldown`), then returns to observe; **End lockdown** in the dashboard ends it sooner. Lockdown set by
   the operator (`posture.mode`) never lapses.
+- **Thresholds can follow the posture.** A chain's `lockdown` block (`unsure_above`, `trigger_above`) and
+  `phases.lockdown_thresholds` (per cell) apply only while the proxy is in lockdown, so it can escalate to the
+  bigger model sooner and block at a lower score; a deferred stage that finishes after an escalation uses them.
+  Each verdict records which set decided. Scoring runs and cached scores are unaffected. None are set by default.
 - **The enforcer** finds the sending process through the OS socket table and does nothing when it cannot be sure:
   no match, another user's process, a protected program (model servers, the OS). Every decision, taken or not, is
   logged. `POST /api/enforcer {"enabled": false}` or `SAFEAGENTS_ENFORCER=0` turns it off.

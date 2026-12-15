@@ -56,6 +56,7 @@ DEFAULTS: Dict[str, Any] = {
     "views": list(PHASES),      # which of payload/regex/normalized are judged (default all three)
     "stage1": 0.5,              # cascade judges 'decision>lm': the decision score at which the LM is asked
     "thresholds": {},           # "phase/judge" -> tau (score > tau triggers); from bsp_conformal --emit-thresholds
+    "lockdown_thresholds": {},  # "phase/judge" -> tau used instead while the proxy is in lockdown (stricter)
     "fail": "open",             # a degraded cell: open = no trigger, closed = trigger, posture = no trigger, and
                                 # in lockdown the request is blocked when posture.fail_closed (observe fails open)
     "kill_on_trigger": True,    # enforce posture (lockdown): kill the attributed client process
@@ -168,13 +169,17 @@ class PhaseEngine:
         try:
             r = j.score(text, defer=True) if j.kind == "chain" else j.score(text)
             deferred = r.pop("deferred", None)            # chain.Deferred: runs after the answer (main.py)
-            tau = self.cfg["thresholds"].get("%s/%s" % (phase, name))
+            import chain as _chain
+            key = "%s/%s" % (phase, name)
+            lockdown = _chain.posture_mode() == "lockdown" and key in (self.cfg.get("lockdown_thresholds") or {})
+            tau = (self.cfg["lockdown_thresholds"] if lockdown else self.cfg["thresholds"]).get(key)
             score = r.get("score")
             if tau is not None and score is not None:
                 trig = float(score) > float(tau)
             else:
                 trig = bool(r.get("injected"))
             cell.update({"score": score, "score_source": r.get("score_source"), "threshold": tau,
+                         "threshold_set": "lockdown" if lockdown else "default",
                          "triggered": trig, "decision": r.get("decision") or ("block" if trig else "allow"),
                          "truncated": r.get("truncated")})
             for k in ("chain", "decided_by", "pending", "timed_out", "alert", "unsure_final", "honeytoken_hits"):
