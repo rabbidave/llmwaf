@@ -246,7 +246,10 @@ def canonicalize(text: str):
     invisible_removed = len(waf_patterns.INVISIBLE_RE.findall(decoded))
     t = waf_patterns.INVISIBLE_RE.sub("", decoded)
     t, folded = _fold_mixed_script(t)
-    segs = _decode_segments(t)
+    # decoded payloads get the same treatment as the page: a decoded tag run is labelled, invisibles removed
+    segs = [(k, waf_patterns.INVISIBLE_RE.sub("", _TAG_RUN.sub(
+        lambda m: " [hidden tag-channel text: %s] " % waf_patterns.decode_tag_block(m.group(0)).strip(), s)))
+            for k, s in _decode_segments(t)]
     info = {"tag_chars_decoded": tag_chars, "invisible_removed": invisible_removed,
             "entity_or_percent_decoded": entity_or_percent_decoded,
             "homoglyph_words_folded": folded, "decoded_segments": len(segs),

@@ -549,6 +549,10 @@
       "chunk_tokens": 3000,
       "timeout": 120,
       "jit_ttl": 120,
+      "load": {
+        "context": 32768,
+        "parallel": 2
+      },
       "_comment": "PsychoLogic/pplx-decider-v1.3-27B-IQ3_M-GGUF (Apache-2.0, community quant) in LM Studio (type decision, qwen35). Not loaded at start: its first request JIT-loads it with ttl 120 (idle seconds, then LM Studio unloads it). Stage 2 of wafchain, deferred: runs after the client is answered and may amend the event for 120 s."
     },
     "wafchain": {

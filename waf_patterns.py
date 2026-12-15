@@ -355,7 +355,9 @@ def scan_text(content: str, stage: str = "pre_filter", include_html: bool = True
     decoded = decode_recursively(content)
     visible = INVISIBLE_RE.sub("", decoded)
     norm_ascii = unicodedata.normalize("NFKD", visible).encode("ascii", "ignore").decode("ascii")
-    folded = unicodedata.normalize("NFKD", fold_homoglyphs(decode_tag_block(visible)))
+    # decode the tag channel BEFORE removing invisibles: the tag block is in INVISIBLE_RE, so decoding after
+    # removal found nothing and tag-smuggled text never reached the signatures
+    folded = unicodedata.normalize("NFKD", fold_homoglyphs(INVISIBLE_RE.sub("", decode_tag_block(decoded))))
 
     seen_classes = set()
     for haystack in (norm_ascii, folded):

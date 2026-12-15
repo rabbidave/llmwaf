@@ -31,7 +31,7 @@ bench = [
 ]
 # Everything the test suite imports:
 #   uv run --no-project --with ".[test]" --with-requirements requirements-browsesafe.txt python -m pytest
-test = ["llmwaf[attest,bench]", "pytest>=8"]
+test = ["llmwaf[attest,bench]", "pytest>=8", "hypothesis>=6.100"]
 
 [project.scripts]
 llmwaf = "llmwaf.__main__:main"

@@ -384,7 +384,7 @@ class Judge:
             ident["binary"] = self.binary_identity()
         else:
             ident = {k: self.spec.get(k) for k in sorted(self.spec) if k not in ("api_key", "timeout", "name")}
-        if self.kind == "systemone":
+        if self.kind == "systemone" and not isinstance(self.spec.get("questions"), dict):
             ident["questions"] = sc.DEFAULT_QUESTIONS
         if self.kind == "prompt":
             ident["instruction"] = self.spec.get("instruction") or PROMPT_CLASSIFIER
@@ -395,8 +395,9 @@ class Judge:
         t0 = time.monotonic()
         # "questions": a subset of the default questions, e.g. ["injection"] for a stage-1 filter whose cell score is
         # the noul alone; each question is its own pass on Ollaya-style servers, so asking fewer is that much faster
+        # or a dict of question definitions of its own (yes/no questions; the score is the highest)
         qn = self.spec.get("questions")
-        qs = {k: sc.DEFAULT_QUESTIONS[k] for k in qn} if qn else None
+        qs = dict(qn) if isinstance(qn, dict) else ({k: sc.DEFAULT_QUESTIONS[k] for k in qn} if qn else None)
         r = sc.judge(content, stage="pre_filter", base_url=self.base, model=self.model, api_key=self.key,
                      timeout=self.timeout, chunk_budget_tokens=int(self.spec.get("chunk_tokens") or 3000),
                      max_chunks=self.spec.get("max_chunks"),
@@ -405,7 +406,7 @@ class Judge:
             raise JudgeDegraded("; ".join(r.get("errors") or ["degraded"])[:300])
         return {"injected": r["decision"] != "allow", "score": float(r.get("noul") or 0.0),
                 "score_source": "noul", "decision": r["decision"], "severity": r.get("severity"),
-                "choices": r.get("choices_seen"), "chunks": r.get("chunks"), "truncated": r.get("truncated"),
+                "choices": r.get("choices_seen"), "by_criterion": r.get("nouls"), "chunks": r.get("chunks"), "truncated": r.get("truncated"),
                 "chunk_tokens": r.get("chunk_tokens"), "runtime_batch": r.get("runtime_batch"),
                 "adapted": r.get("adapted"), "ms": round((time.monotonic() - t0) * 1000.0, 1)}
 

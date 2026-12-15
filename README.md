@@ -171,7 +171,7 @@ a signed hash chain, optionally exported over OTLP, and an SLA can be re-derived
 |---|---|
 | `main.py`, `gate.py`, `banlist.py`, `enforcer.py`, `escalation.py` | proxy, admission, bans, process stop, observe → lockdown |
 | `judges.py`, `chain.py`, `systemone_client.py`, `http_judge.py`, `toolcall.py` | judges, flash → non-flash, transports, the tool-call question |
-| `phase_engine.py`, `judge_view.py`, `waf_patterns.py` | what the judge reads (as sent, regex-stripped, normalized) and the scored cells |
+| `phase_engine.py`, `judge_view.py`, `waf_patterns.py` | what the judge reads (as sent, regex-stripped, normalized) and the scored cells; [CAPABILITIES.md](CAPABILITIES.md) states each as invariants |
 | `runtimes.py`, `endpoints.py`, `localize.py`, `serve.py` | find, inventory and bind runtimes; fetch and serve catalogued models |
 | `sink.py`, `stepup.py`, `plugins/llmwaf-quarantine/` | the safeagents sink and quarantine; the release token |
 | `sla.py`, `ocsf_emit.py`, `event_store.py`, `observe_queue.py` | SLA, evidence chains, event store, durable queue |

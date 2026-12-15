@@ -28,7 +28,9 @@ proxy, the scorer and the eval agree.
 Spec (event_schema.json judges.<name>):
   "jit_ttl": 600,                  idle seconds before LM Studio unloads it
   "jit": {"load_timeout": 900, "paging_factor": 4, "max_timeout": 1800, "gpu": null}
-  "load": {"context": 32768}       context for the load (batch cannot be set through lms: JIT loads use
+  "load": {"context": 32768, "parallel": 2}   context and slots for the load. Without them LM Studio uses
+                                   the model's full context and its default slots, which can overflow VRAM.
+                                   Context (batch cannot be set through lms: JIT loads use
                                    LM Studio's default batch and the decision client splits states to fit)
 """
 from __future__ import annotations
@@ -191,6 +193,7 @@ def _cfg(spec: Dict[str, Any]) -> Dict[str, Any]:
     j = dict({"load_timeout": 900.0, "paging_factor": 4.0, "max_timeout": 1800.0, "gpu": None}, **(spec.get("jit") or {}))
     j["ttl"] = int(spec["jit_ttl"])
     j["context"] = ((spec.get("load") or {}).get("context"))
+    j["parallel"] = ((spec.get("load") or {}).get("parallel"))
     return j
 
 
@@ -246,6 +249,8 @@ def _load(model: str, c: Dict[str, Any], st: Dict[str, Any]) -> Dict[str, Any]:
     cmd = [exe, "load", model, "--ttl", str(c["ttl"]), "-y"]
     if c["context"]:
         cmd += ["-c", str(int(c["context"]))]
+    if c["parallel"]:
+        cmd += ["--parallel", str(int(c["parallel"]))]
     if c["gpu"] is not None:
         cmd += ["--gpu", str(c["gpu"])]
     t0 = time.time()

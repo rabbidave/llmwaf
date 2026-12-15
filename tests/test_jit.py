@@ -32,7 +32,7 @@ class _Run:
 
 def _judge(**spec):
     s = dict({"name": "clef", "kind": "systemone", "base_url": "http://127.0.0.1:1234", "model": "clef-2@q2_k_xl",
-              "timeout": 60, "jit_ttl": 600, "load": {"context": 32768}}, **spec)
+              "timeout": 60, "jit_ttl": 600, "load": {"context": 32768, "parallel": 2}}, **spec)
     return types.SimpleNamespace(spec=s, model=s["model"], base=s["base_url"], key=None, timeout=float(s["timeout"]))
 
 
@@ -75,6 +75,7 @@ class JitTest(unittest.TestCase):
         self.assertEqual(cmd[:3], ["lms", "load", "clef-2@q2_k_xl"])
         self.assertEqual(cmd[cmd.index("--ttl") + 1], "600")
         self.assertEqual(cmd[cmd.index("-c") + 1], "32768")
+        self.assertEqual(cmd[cmd.index("--parallel") + 1], "2")
         self.assertEqual(jit.load_state(j.model)["state"], "warm")
 
     def test_estimate_above_free_vram_marks_paging_and_scales_the_timeout(self):

@@ -284,6 +284,7 @@ def judge(content: str, *, stage: str = "pre_filter", base_url=None, model=None,
     parts = []
     worst = "allow"
     noul_max, sev_max, conf_min = 0.0, 0.0, None
+    nouls = {}
     choice_counts, alerts, errors = {}, [], []
     adapted = False
 
@@ -320,7 +321,12 @@ def judge(content: str, *, stage: str = "pre_filter", base_url=None, model=None,
             continue
 
         ans = body["answers"]
-        n = float((ans.get("injection") or {}).get("noul") or 0.0)
+        # every yes/no question counts: the default set has one ("injection"); a custom set may split the
+        # threat into categories, and the page score is the worst of them
+        nq = {k: float(v.get("noul") or 0.0) for k, v in ans.items() if isinstance(v, dict) and "noul" in v}
+        n = max(nq.values()) if nq else 0.0
+        for k, v in nq.items():
+            nouls[k] = max(nouls.get(k, 0.0), v)
         ch = (ans.get("disposition") or {})
         choice = ch.get("choice")
         sev = float((ans.get("severity") or {}).get("score") or 0.0)
@@ -347,7 +353,7 @@ def judge(content: str, *, stage: str = "pre_filter", base_url=None, model=None,
         if DECISION_ORDER.get(verdict, 0) > DECISION_ORDER.get(worst, 0):
             worst = verdict
 
-    out = {"decision": worst, "alerts": alerts, "noul": round(noul_max, 4), "severity": round(sev_max, 3),
+    out = {"decision": worst, "alerts": alerts, "noul": round(noul_max, 4), "nouls": {k: round(v, 4) for k, v in nouls.items()}, "severity": round(sev_max, 3),
            "confidence": conf_min, "choices_seen": choice_counts, "chunks": len(parts),
            "truncated": truncated, "judge_model": mdl, "stage": stage,
            "chunk_tokens": eff, "runtime_batch": runtime(base, mdl, key).get("batch"), "adapted": adapted}
