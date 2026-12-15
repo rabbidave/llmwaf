@@ -192,7 +192,8 @@ def bind_event(em: ocsf_emit.Emitter, info: Dict[str, Any], bom: Dict[str, Any],
               "actor": {"application": {"name": "llmwaf", "uid": em.authority}},
               "unmapped": {"llmwaf": {"runtime": {"base_url": info["base_url"], "server": info.get("server"),
                                                   "dialects": info.get("dialects") or [],
-                                                  "models": info.get("models") or []},
+                                                  "models": info.get("models") or [],
+                                                  "loaded": info.get("loaded") or []},
                                       "bom": {k: bom[k] for k in ("sha256", "components") if k in bom},
                                       "upstream_head": anchor}}})
     if change:                                   # a re-validation found drift: what it was bound as before
@@ -231,7 +232,7 @@ def write_routes(bound: List[Dict[str, Any]], path: Optional[str] = None) -> Dic
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"written": int(time.time()), "routes": routes,
-                   "runtimes": [{k: b.get(k) for k in ("base_url", "server", "dialects", "models", "bom_sha256", "event")}
+                   "runtimes": [{k: b.get(k) for k in ("base_url", "server", "dialects", "models", "loaded", "bom_sha256", "event")}
                                 for b in bound]}, f, indent=1)
     os.replace(tmp, path)
     return routes
@@ -255,17 +256,21 @@ def bind_all(schema_cfg: Optional[dict], extra: Optional[List[str]] = None, inst
         inv = scan(exe, scan_targets(info), os.path.join(home(), "bom")) if bom else {"status": "skipped (--no-bom)"}
         entry = {"base_url": info["base_url"], "server": info.get("server"), "dialects": info.get("dialects"),
                  "models": info.get("models") or [], "lmstudio": info.get("lmstudio") or {},
+                 "loaded": info.get("loaded") or [],
                  "bom_sha256": inv.get("sha256"), "bom": inv, "event": None}
         before = prev.pop(info["base_url"], None)
         change = None
         if only_changes and before:
-            if before.get("bom_sha256") == entry["bom_sha256"] and sorted(before.get("models") or []) == sorted(entry["models"]):
+            if (before.get("bom_sha256") == entry["bom_sha256"] and sorted(before.get("models") or []) == sorted(entry["models"])
+                    and (before.get("loaded") or []) == entry["loaded"]):
                 entry["event"] = before.get("event")             # re-validated: same inventory, no new event
                 bound.append(entry)
                 continue
             change = {"kind": "changed", "bom_sha256_was": before.get("bom_sha256"),
                       "models_added": sorted(set(entry["models"]) - set(before.get("models") or []))[:50],
                       "models_removed": sorted(set(before.get("models") or []) - set(entry["models"]))[:50]}
+            if (before.get("loaded") or []) != entry["loaded"]:
+                change["loaded_was"] = before.get("loaded") or []
         elif only_changes:
             change = {"kind": "new"}
         entry["event"] = bind_event(em, info, inv, anchor, change)["metadata"]["uid"]
@@ -296,6 +301,11 @@ class Poller:
             self.last = {"at": int(time.time()), "runtimes": len(r["runtimes"]), "events": r["events"]}
         except Exception as exc:  # noqa: BLE001 - a failed poll is retried next period, never stops the proxy
             self.last = {"at": int(time.time()), "error": type(exc).__name__}
+        try:                                                       # the judges' drift, on the same clock
+            import drift
+            drift.get(self.cfg).append_snapshot()
+        except Exception:  # noqa: BLE001
+            pass
         return self.last
 
     def start(self) -> bool:

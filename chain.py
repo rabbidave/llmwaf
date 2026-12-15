@@ -40,6 +40,8 @@ escalation past stage 1; it never blocks on its own.
 from __future__ import annotations
 
 import contextvars
+import hashlib
+import json
 import math
 import os
 import threading
@@ -135,7 +137,7 @@ def ask_systemone(judge, content: str, timeout: float) -> Dict[str, Any]:
     """The choice question on /v1/systemone; probabilities per option, per chunk, aggregated."""
     budget = int(judge.spec.get("chunk_tokens") or 3000)
     cpt = float(sc.DEFAULT_CHARS_PER_TOKEN if hasattr(sc, "DEFAULT_CHARS_PER_TOKEN") else 4)
-    parts, truncated = sc._split(content, budget, cpt, sc.MAX_CHUNKS)
+    parts, truncated = sc._split(content, budget, cpt, int(judge.spec.get("max_chunks") or sc.MAX_CHUNKS))
     per, t0 = [], time.monotonic()
     for i, part in enumerate(parts):
         body = {"model": judge.model, "state": part, "questions": QUESTION}
@@ -193,7 +195,7 @@ def letter_probs(entries: List[dict], temperature: float = 1.0) -> Optional[Dict
 def ask_letters(judge, content: str, timeout: float) -> Dict[str, Any]:
     """The same question as lettered options to a chat / VL model; read from the letters' logprobs."""
     import judges as J        # late: judges imports this module
-    parts, truncated = hj._chunks(content, int(judge.spec.get("chunk_tokens") or 3000))
+    parts, truncated = hj._chunks(content, int(judge.spec.get("chunk_tokens") or 3000), judge.spec.get("max_chunks"))
     per, approx, t0 = [], False, time.monotonic()
     info = J.probe(judge.base, judge.key)
     routes = ["chat", "responses"] if info["server"] == "llama.cpp" else ["responses", "chat"]
@@ -297,6 +299,23 @@ class Chain:
                             "member": self.members[s["judge"]].cache_identity()} for s in self.cfg["stages"]]}
 
     def _run_stage(self, i: int, content: str, deadline: Optional[float]) -> Dict[str, Any]:
+        rec = self._run_stage_once(i, content, deadline)
+        try:                                       # instrumentation never changes a verdict
+            import drift
+            j = self.members[rec["judge"]]
+            if not hasattr(j, "_drift_identity"):
+                j._drift_identity = hashlib.sha256(json.dumps(j.cache_identity(), sort_keys=True,
+                                                              default=str).encode()).hexdigest()[:16]
+            ct, mc = int(j.spec.get("chunk_tokens") or 3000), int(j.spec.get("max_chunks") or sc.MAX_CHUNKS)
+            drift.get(self.schema_cfg).record(rec["judge"], j._drift_identity,
+                                              {"chunk_tokens": ct, "max_chunks": mc, "reads_tokens": ct * mc},
+                                              len(content or ""), rec,
+                                              fired=_verdict(rec["p"]) if rec.get("status") == "ok" else None)
+        except Exception:  # noqa: BLE001
+            pass
+        return rec
+
+    def _run_stage_once(self, i: int, content: str, deadline: Optional[float]) -> Dict[str, Any]:
         st = self.cfg["stages"][i]
         j = self.members[st["judge"]]
         tmo = float(st["timeout_s"])

@@ -42,6 +42,8 @@ DIALECT_ROUTES = {"chat": ("POST", "/v1/chat/completions"), "completions": ("POS
                   "messages": ("POST", "/v1/messages"), "systemone": ("POST", "/v1/systemone"),
                   "embedding": ("POST", "/embedding")}
 TEXT_DIALECTS = ("chat", "completions", "messages", "gemini")
+# The load settings bound with a runtime: changing any of them is drift, like a changed file.
+LOAD_KEYS = ("context_length", "parallel", "flash_attention", "offload_kv_cache_to_gpu", "eval_batch_size")
 _CACHE: Dict[str, Any] = {}
 _CACHE_LOCK = threading.Lock()
 CACHE_S = 30.0
@@ -105,11 +107,20 @@ def detect(base: str, key: Optional[str] = None, fresh: bool = False) -> Dict[st
         info["server"] = "llama.cpp"
         info["model_path"] = props.get("model_path")
         info["build"] = props.get("build_info")
+        gen = props.get("default_generation_settings") or {}
+        info["loaded"] = [{"id": os.path.basename(props.get("model_path") or "") or None, "engine": "llama.cpp",
+                           "context_length": gen.get("n_ctx"), "parallel": props.get("total_slots")}]
     elif st_l == 200 and isinstance(lms.get("models"), list):
         info["server"] = "lmstudio"
         info["lmstudio"] = {m.get("key"): {"type": m.get("type"),
                                            "loaded": bool(m.get("loaded_instances"))}
                             for m in lms["models"] if isinstance(m, dict) and m.get("key")}
+        info["loaded"] = sorted(({"id": inst.get("id"), "engine": inst.get("engine"),
+                                  "quant": (m.get("quantization") or {}).get("name"),
+                                  **{k: (inst.get("config") or {}).get(k) for k in LOAD_KEYS}}
+                                 for m in lms["models"] if isinstance(m, dict)
+                                 for inst in (m.get("loaded_instances") or []) if isinstance(inst, dict)),
+                                key=lambda x: str(x.get("id")))
     elif st_o == 200 and isinstance(tags.get("models"), list):
         info["server"] = "ollama"
     else:

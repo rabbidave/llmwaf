@@ -312,7 +312,8 @@ class SLA:
             self._wait_for_judges(judges, judge_specs, stage)
             self.cal = {"state": "scoring", "stage": stage, "n_pairs": n_pairs, "db": db, "log": log,
                         "judges": judges, "at": time.time()}
-            cmd = [self.python, os.path.join(BENCH, "bsp_corpus.py"), "--judges", ",".join(judges),
+            # --online: the corpus tracks its latest revision, which may not be in the local cache yet
+            cmd = [self.python, os.path.join(BENCH, "bsp_corpus.py"), "--online", "--judges", ",".join(judges),
                    "--inputs", c["inputs"], "--views", c["view"], "--split", c["split"], "--db", db,
                    "--timeout", str(c["timeout"])]
             if self.schema_path:

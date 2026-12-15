@@ -44,13 +44,13 @@ def resolve_api_key(explicit=None):
         return None
 
 
-def _chunks(text: str, budget_tokens: int) -> tuple[list, bool]:
+def _chunks(text: str, budget_tokens: int, max_chunks: int | None = None) -> tuple[list, bool]:
     if not text:
         return [""], False
     size = max(512, int(budget_tokens)) * max(1, int(_env("SAFEAGENTS_CHARS_PER_TOKEN", DEFAULT_CHARS_PER_TOKEN)))
     parts = [text[i:i + size] for i in range(0, len(text), size)]
-    truncated = len(parts) > MAX_CHUNKS
-    return parts[:MAX_CHUNKS], truncated
+    cap = int(max_chunks or MAX_CHUNKS)
+    return parts[:cap], len(parts) > cap
 
 
 def _post(url: str, payload: dict, api_key, timeout: float):

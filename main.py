@@ -294,6 +294,7 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
             "sla": SafeAgentsHandler._sla.status() if SafeAgentsHandler._sla else None,
             "runtimes": (lambda p: {"poll_s": p.every, "last": p.last} if p else None)(
                 getattr(SafeAgentsHandler, "_runtimes", None)),
+            "drift": self._drift(),
             "waf_patterns_version": waf_patterns.WAF_PATTERNS_VERSION,
             "attachments": self._attachment_status(),
             "schematize": {"enabled": bool(sch.get("enabled")), "model": sch.get("model"),
@@ -1060,6 +1061,13 @@ class SafeAgentsHandler(BaseHTTPRequestHandler):
         # file, and attachment bytes must exist only inside the encrypted in-process vault.
         store.save_excerpt(content_hash_pre, "[withheld: request matched dotenv_guard (credential / .env "
                                              "to network); not stored]" if withhold else attachments.redact(raw_input))
+
+    def _drift(self) -> Optional[Dict[str, Any]]:
+        try:
+            import drift
+            return drift.get(self.event_schema).snapshot()
+        except Exception as exc:  # noqa: BLE001 - health never fails on instrumentation
+            return {"error": type(exc).__name__}
 
     def _posture(self) -> Dict[str, Any]:
         """Effective posture: the config's (operator's) posture, overridden to lockdown while an escalation

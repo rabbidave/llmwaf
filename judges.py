@@ -70,15 +70,16 @@ PROMPT_VARIANTS = (
 )
 
 
-def _variant_chunks(text: str, budget_tokens: int, k: int, n: int):
+def _variant_chunks(text: str, budget_tokens: int, k: int, n: int, max_chunks: Optional[int] = None):
     """Look k of n: the page in the usual chunks, with every boundary moved k/n of a chunk along."""
-    parts, truncated = hj._chunks(text, budget_tokens)
+    cap = int(max_chunks or hj.MAX_CHUNKS)
+    parts, truncated = hj._chunks(text, budget_tokens, cap)
     if k == 0 or n <= 1 or len(parts) <= 1:
         return parts, truncated
     size = len(parts[0])
     off = k * size // n
-    rest, truncated = hj._chunks(text[off:], budget_tokens)
-    return ([text[:off]] + rest)[:hj.MAX_CHUNKS], truncated or len(rest) + 1 > hj.MAX_CHUNKS
+    rest, truncated = hj._chunks(text[off:], budget_tokens, cap)
+    return ([text[:off]] + rest)[:cap], truncated or len(rest) + 1 > cap
 
 
 # Upstream defaults: the three phase judges (LM Studio on :1234; point base_url at `llama serve` to swap
@@ -398,6 +399,7 @@ class Judge:
         qs = {k: sc.DEFAULT_QUESTIONS[k] for k in qn} if qn else None
         r = sc.judge(content, stage="pre_filter", base_url=self.base, model=self.model, api_key=self.key,
                      timeout=self.timeout, chunk_budget_tokens=int(self.spec.get("chunk_tokens") or 3000),
+                     max_chunks=self.spec.get("max_chunks"),
                      questions=qs, ttl=self.spec.get("jit_ttl"))
         if r.get("degraded"):
             raise JudgeDegraded("; ".join(r.get("errors") or ["degraded"])[:300])
@@ -475,7 +477,8 @@ class Judge:
                 "calls": [dict(c, look=k) for k, lk in enumerate(looks) for c in lk["calls"]]}
 
     def _prompt_look(self, content: str, k: int, n: int) -> Dict[str, Any]:
-        parts, truncated = _variant_chunks(content, int(self.spec.get("chunk_tokens") or 3000), k, n)
+        parts, truncated = _variant_chunks(content, int(self.spec.get("chunk_tokens") or 3000), k, n,
+                                           self.spec.get("max_chunks"))
         calls = []
         for i, part in enumerate(parts):
             t0 = time.monotonic()

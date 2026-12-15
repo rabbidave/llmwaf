@@ -17,6 +17,7 @@ GGUF = os.path.join(os.path.abspath(os.sep), "m", "acme", "tiny-7b-GGUF", "tiny-
 
 class _LlamaCpp(BaseHTTPRequestHandler):
     model_path = GGUF
+    n_ctx, slots = 8192, 2
 
     def log_message(self, *a):
         pass
@@ -31,7 +32,9 @@ class _LlamaCpp(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/props":
-            return self._json(200, {"model_path": type(self).model_path, "build_info": "b1-test"})
+            return self._json(200, {"model_path": type(self).model_path, "build_info": "b1-test",
+                                    "default_generation_settings": {"n_ctx": type(self).n_ctx},
+                                    "total_slots": type(self).slots})
         if self.path == "/v1/models":
             return self._json(200, {"data": [{"id": type(self).model_path}]})
         return self._json(404, {})
@@ -118,6 +121,20 @@ class Revalidate(_Home):
         last = self.chain()[-1]
         self.assertEqual((last["unmapped"]["llmwaf"]["change"]["kind"], last["severity_id"]), ("gone", 3))
         self.assertEqual(json.load(open(runtimes.routes_path(), encoding="utf-8"))["routes"], {})
+
+    def test_a_new_context_size_is_drift_with_the_same_files(self):
+        srv, base = _serve(_LlamaCpp)
+        self.addCleanup(srv.shutdown)
+        self.bind([base])
+        self.assertEqual(self.chain()[0]["unmapped"]["llmwaf"]["runtime"]["loaded"][0]["context_length"], 8192)
+        _LlamaCpp.n_ctx, _LlamaCpp.slots = 32768, 4                                # reloaded: same model, new settings
+        self.addCleanup(setattr, _LlamaCpp, "n_ctx", 8192)
+        self.addCleanup(setattr, _LlamaCpp, "slots", 2)
+        self.assertEqual(self.bind([base], only_changes=True)["events"], 1)
+        ev = self.chain()[-1]["unmapped"]["llmwaf"]
+        self.assertEqual((ev["change"]["models_removed"], ev["change"]["loaded_was"][0]["parallel"]), ([], 2))
+        self.assertEqual((ev["runtime"]["loaded"][0]["context_length"], ev["runtime"]["loaded"][0]["parallel"]), (32768, 4))
+        self.assertEqual(self.bind([base], only_changes=True)["events"], 0)      # and settles once bound
 
     def test_the_poller_is_off_at_zero_and_never_raises(self):
         self.assertFalse(runtimes.Poller({"runtimes": {"poll_s": 0}}).start())

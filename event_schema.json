@@ -640,6 +640,11 @@
     ]
   },
   "_sla_comment": "safeagents expects an SLA for the phase judges: phases.thresholds if set, else sla/current.json (written by the calibrator, valid only while each judge's kind/weights/quant/prompt is unchanged). In observe with none usable, the proxy builds one from BrowseSafe++ (browsesafe-pp, a service dependency) in the background: bench/bsp_corpus.py over growing checkpoints of the corpus, then bench/bsp_conformal.py --emit-thresholds at alpha/cells. Only calibrated cells kill or escalate.",
+  "drift": {
+    "_comment": "Per judge stage: the last `window` calls (payload size, chunks, truncated, latency, status, P(injection), fired, unsure), a baseline from the first full window (<home>/drift/baseline.json; llmwaf drift --reset-baseline), PSI and rate changes against it in /health and llmwaf drift, a snapshot per runtimes poll in <home>/drift/drift.jsonl.",
+    "enabled": true,
+    "window": 1000
+  },
   "runtimes": {
     "_comment": "llmwaf start binds every runtime it finds (ai-bom CycloneDX, signed OCSF 5020 on llmwaf-runtimes). poll_s > 0: the proxy re-validates each bound runtime that often by its canonical BOM digest and model list; only drift (changed, new, gone) becomes a new event. 0 = off.",
     "poll_s": 900,

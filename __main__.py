@@ -670,6 +670,48 @@ def cmd_start(a, ui, home, cfg_path):
     return OK
 
 
+def cmd_drift(a, ui):
+    import drift
+
+    if a.reset_baseline:
+        gone = drift.reset_baseline()
+        if ui.json:
+            ui.emit("drift.reset", {"removed": gone, "path": os.path.join(drift.home(), "baseline.json")})
+        else:
+            ui.line("baselines reset" if gone else "no baseline to reset", (" " + drift.home(), "dim"))
+        return OK
+    url, _src = _url(a.url)
+    d = (proxy_health(url, a.timeout) or {}).get("drift")
+    if not isinstance(d, dict) or "judges" not in d:
+        raise CliError("no_drift", "the proxy at %s reports no drift window" % url,
+                       hint="restart it with this version (%s restart)" % PROG, exit=FAIL)
+    if ui.json:
+        ui.emit("drift", d)
+        return OK
+    rows = []
+    for name, j in d["judges"].items():
+        vb = j.get("vs_baseline") or {}
+        lim = j.get("limits") or {}
+        if "psi_p_injection" in vb:
+            hot = max(vb["psi_p_injection"], vb["psi_payload_size"]) >= 0.25
+            base = ("PSI score %.3f · size %.3f · fire %+.3f · p95 x%s" % (
+                vb["psi_p_injection"], vb["psi_payload_size"], vb.get("d_fire_rate") or 0.0,
+                vb.get("ms_p95_ratio")), "warn" if hot else "dim")
+        else:
+            base = ("baseline after %d calls" % d["window"] if not vb else vb.get("stale"), "dim")
+        rows.append([(name, "dim"),
+                     "%d calls · fire %s · unsure %s · p95 %s ms" % (j["calls"], j["fire_rate"], j["unsure_rate"],
+                                                                     j["ms_p95"]),
+                     base])
+        rows.append([("", "dim"),
+                     ("reads %s tokens (%s x %s) · payload p95 %s chars, max %s · truncated %s" % (
+                         lim.get("reads_tokens"), lim.get("chunk_tokens"), lim.get("max_chunks"), j["chars_p95"],
+                         j["chars_max"], j["truncated_rate"]), "warn" if j["truncated_rate"] else "dim"),
+                     ("%d errors · %d timeouts" % (j["errors"], j["timeouts"]), "warn" if j["errors"] or j["timeouts"] else "dim")])
+    ui.table(rows or [[("no judged calls yet", "dim")]])
+    return OK
+
+
 def cmd_sink(a, ui, home):
     import sink
 
@@ -908,6 +950,17 @@ SPECS = {
         [OK, USAGE],
         ["status", "judge"],
     ),
+    "drift": (
+        "how each judge stage's inputs, answers and latency moved against its baseline (PSI, rates, p95), "
+        "from a running proxy's /health",
+        [
+            "%s drift" % PROG,
+            "%s drift --json" % PROG,
+            "%s drift --reset-baseline" % PROG,
+        ],
+        [OK, FAIL, USAGE],
+        ["status", "start"],
+    ),
     "start": (
         "install ai-bom, find every model runtime, inventory it, bind it (signed OCSF 5020), start the proxy",
         ["%s start" % PROG, "%s start --bind-only --json" % PROG, "%s start --upstream http://127.0.0.1:1234 --port 8787" % PROG],
@@ -1025,6 +1078,12 @@ def build_parser():
     )
     j.add_argument("-v", "--verbose", action="store_true", help="show every cell")
     j.add_argument("--compact", action="store_true", help="one-line JSON (older alias of --json)")
+    p["drift"].add_argument(
+        "url", nargs="?", metavar="URL_OR_PORT", help="proxy to ask (default: LLMWAF_URL, else %s)" % DEFAULT_URL
+    )
+    p["drift"].add_argument("--timeout", type=float, default=3.0, metavar="SECONDS", help="wait for the proxy")
+    p["drift"].add_argument("--reset-baseline", action="store_true",
+                            help="forget the baselines; the proxy captures new ones from its next full windows")
     p["sink"].add_argument("--release", metavar="SESSION", help="lift a session quarantine (key prefix, as listed)")
     for n in ("start", "restart"):
         s_ = p[n]
@@ -1152,6 +1211,8 @@ def run(argv, ui, g):
         return OK
     if a.cmd == "status":
         return cmd_status(a, ui)
+    if a.cmd == "drift":
+        return cmd_drift(a, ui)
     home = _home(g.home, create=a.cmd != "test")
     cfg, src = _config(home, g.config)
     if a.cmd == "test":

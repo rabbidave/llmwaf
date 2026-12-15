@@ -230,7 +230,7 @@ def _post(url: str, payload: dict, api_key, timeout: float):
 
 
 def judge(content: str, *, stage: str = "pre_filter", base_url=None, model=None, api_key=None,
-          chunk_budget_tokens=None, timeout=None, questions=None, ttl=None) -> dict:
+          chunk_budget_tokens=None, timeout=None, questions=None, ttl=None, max_chunks=None) -> dict:
     """Classify content via /v1/systemone. Never raises; always reports degraded state.
 
     Returns {decision, alerts[], noul, choice, severity, confidence, chunks, truncated, degraded?}.
@@ -252,7 +252,7 @@ def judge(content: str, *, stage: str = "pre_filter", base_url=None, model=None,
     cpt = float(rt.get("chars_per_token") or int(_env("SAFEAGENTS_CHARS_PER_TOKEN", DEFAULT_CHARS_PER_TOKEN)))
     eff = min(budget, int(rt["batch"] * 0.9)) if rt.get("batch") else budget
     # the same share of the page as the configured budget would cover: a smaller batch costs calls, not coverage
-    max_parts = MAX_CHUNKS * max(1, math.ceil(budget / float(max(64, eff))))
+    max_parts = int(max_chunks or MAX_CHUNKS) * max(1, math.ceil(budget / float(max(64, eff))))
     queue, truncated = _split(content, eff, cpt, max_parts)
     parts = []
     worst = "allow"

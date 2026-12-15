@@ -102,14 +102,18 @@ Allowed traffic is forwarded unchanged, with the verdict in `X-Safeagents-*` hea
 | `llmwaf status` / `test` | is a proxy up and healthy; self-test on a scratch home |
 | `llmwaf judge` | judge stdin (text or a request body); exit 2 = block with `--enforce` |
 | `llmwaf sink` / `bans` | the sink journal and quarantines; bans, with what each cost and saved |
+| `llmwaf drift` | per judge stage: payload sizes, truncation, fire and unsure rates, p95 latency, PSI against a baseline |
 | `llmwaf score` / `sla` / `verify` | score BrowseSafe++, state the SLA it supports, appraise that SLA |
 | `llmwaf commands --json` | every command, flag, exit code and output schema, for agents |
 
 Exit codes: 0 ok, 1 failed, 2 block, 64 usage, 69 unavailable, 78 config ([CLI.md](CLI.md)). Settings named
-below (`gate.*`, `bans.*`, `sla.*`, `runtimes.*`) live in `event_schema.json`.
+below (`gate.*`, `bans.*`, `sla.*`, `runtimes.*`, `drift.*`) live in `event_schema.json`.
 
 Judges are named in `event_schema.json` → `judges` by model id and endpoint, or by a catalogue entry in
 `localize.json`, which fetches the model with the Hugging Face CLI at a pinned revision and serves it on demand.
+A judge reads a payload in pieces of `chunk_tokens` (default 3000), at most `max_chunks` of them (default 8, so about
+24k tokens); the rest is not read and the verdict says `truncated`. Keep `chunk_tokens` under the judge runtime's
+per-slot context, and raise either to cover longer payloads (each piece is one more judge call).
 A runtime other than stock llama.cpp runs only after the operator approves its fingerprint
 (`python serve.py approve <model>`).
 
@@ -129,8 +133,15 @@ manage bans by hand.
 `llmwaf start` probes candidate endpoints (`LLMWAF_ENDPOINTS`, `OPENAI_BASE_URL`, `localize.json` `endpoints`, ...)
 and, for each that answers, inventories it with [ai-bom](https://github.com/Trusera/ai-bom) (CycloneDX; the digest
 is stable across runs), records a signed binding event anchored to safeagents' journal, and routes each model id to
-the copy already loaded. With `runtimes.poll_s` set, the proxy re-checks every runtime on that period and records
-only what changed. Run here against LM Studio, stock llama.cpp and patched llama.cpp builds.
+the copy already loaded. The binding also records how each loaded model was loaded (context length, parallel
+slots, quant, flash attention, KV cache placement). With `runtimes.poll_s` set, the proxy re-checks every runtime
+on that period and records only what changed, a reload with new settings included. Run here against LM Studio,
+stock llama.cpp and patched llama.cpp builds.
+
+The judges drift too: the proxy keeps the last `drift.window` calls of each judge stage, captures a baseline from the
+first full window, and reports payload size, truncation, fire, unsure and error rates, p95 latency and the PSI of
+P(injection) and payload size against that baseline (`llmwaf drift`, `/health` → `drift`, and a line in
+`<home>/drift/drift.jsonl` each poll). A changed judge (model, settings or binary) starts a new baseline.
 
 ## SLA and evidence
 
